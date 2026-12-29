@@ -11,23 +11,24 @@ RequestExecutionLevel user
 !include WinVer.nsh
 !include LogicLib.nsh
 
+; The folders and this key keep the name from before BothGen, so updates find what is there.
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ps4-runtime"
 !define DATA "$LOCALAPPDATA\ps4-runtime"
 !define APP '"$INSTDIR\python\pythonw.exe" "$INSTDIR\tools\game_app.py"'
 
-Name "ps4-runtime"
+Name "BothGen"
 OutFile "${OUTPUT}"
-BrandingText "ps4-runtime ${VERSION}"
+BrandingText "BothGen ${VERSION}"
 ; Fixed on purpose: updating and removing delete the program folders in here.
 InstallDir "$LOCALAPPDATA\Programs\ps4-runtime"
 
 !define MUI_ICON "app.ico"
 !define MUI_UNICON "app.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "side.bmp"
-!define MUI_WELCOMEPAGE_TITLE "Install ps4-runtime"
+!define MUI_WELCOMEPAGE_TITLE "Install BothGen"
 !define MUI_WELCOMEPAGE_TEXT "This installs the app and its PS4 engine for you. It needs nothing else, and your games and saves are not changed.$\r$\n$\r$\nThis is a test build for your own computer. Do not share it: the check of the licences inside is not finished."
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "Open ps4-runtime"
+!define MUI_FINISHPAGE_RUN_TEXT "Open BothGen"
 !define MUI_FINISHPAGE_RUN_FUNCTION OpenApp
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -37,8 +38,8 @@ InstallDir "$LOCALAPPDATA\Programs\ps4-runtime"
 !insertmacro MUI_LANGUAGE "English"
 
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "ps4-runtime"
-VIAddVersionKey "FileDescription" "ps4-runtime setup"
+VIAddVersionKey "ProductName" "BothGen"
+VIAddVersionKey "FileDescription" "BothGen setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "2026 Rajinder Singh"
 
@@ -73,7 +74,7 @@ Function ${un}Closed
     ${EndIf}
   ${EndIf}
   ${If} $1 == "yes"
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "ps4-runtime is still open. Close the game and the app, wait about 15 seconds, then choose Retry." /SD IDCANCEL IDRETRY again
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "BothGen is still open. Close the game and the app, wait about 15 seconds, then choose Retry." /SD IDCANCEL IDRETRY again
     SetErrorLevel 3
     Abort
   ${EndIf}
@@ -124,7 +125,7 @@ FunctionEnd
 Function .onInit
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
-    MessageBox MB_OK|MB_ICONSTOP "ps4-runtime needs 64-bit Windows 10 or 11." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "BothGen needs 64-bit Windows 10 or 11." /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
@@ -165,9 +166,12 @@ Section
     ${EndIf}
   ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\ps4-runtime.lnk" "$INSTDIR\python\pythonw.exe" '"$INSTDIR\tools\game_app.py"' "$INSTDIR\app.ico" 0 SW_SHOWNORMAL "" "Play your PS4 games"
-  CreateShortcut "$DESKTOP\ps4-runtime.lnk" "$INSTDIR\python\pythonw.exe" '"$INSTDIR\tools\game_app.py"' "$INSTDIR\app.ico" 0 SW_SHOWNORMAL "" "Play your PS4 games"
-  WriteRegStr HKCU "${KEY}" "DisplayName" "ps4-runtime"
+  ; The name before 0.5.0.
+  Delete "$SMPROGRAMS\ps4-runtime.lnk"
+  Delete "$DESKTOP\ps4-runtime.lnk"
+  CreateShortcut "$SMPROGRAMS\BothGen.lnk" "$INSTDIR\python\pythonw.exe" '"$INSTDIR\tools\game_app.py"' "$INSTDIR\app.ico" 0 SW_SHOWNORMAL "" "Play your games"
+  CreateShortcut "$DESKTOP\BothGen.lnk" "$INSTDIR\python\pythonw.exe" '"$INSTDIR\tools\game_app.py"' "$INSTDIR\app.ico" 0 SW_SHOWNORMAL "" "Play your games"
+  WriteRegStr HKCU "${KEY}" "DisplayName" "BothGen"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${KEY}" "Publisher" "Rajinder Singh"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\app.ico"
@@ -184,6 +188,8 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
+  Delete "$SMPROGRAMS\BothGen.lnk"
+  Delete "$DESKTOP\BothGen.lnk"
   Delete "$SMPROGRAMS\ps4-runtime.lnk"
   Delete "$DESKTOP\ps4-runtime.lnk"
   Delete "$INSTDIR\installed.json"

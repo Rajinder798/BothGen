@@ -211,7 +211,7 @@ def find_engine(chosen=None, own=False, platform="PS4"):
         return PS5_ENGINE
     if own:
         if INSTALLED and not OWN_ENGINE.is_file():
-            raise PlayError("The engine is missing. Run the ps4-runtime setup again.")
+            raise PlayError("The engine is missing. Run the BothGen setup again.")
         if not OWN_ENGINE.is_file():
             raise PlayError("The new engine is not built yet. Run build-engine.bat and wait for "
                             "'Engine built', then try again.")
@@ -220,7 +220,7 @@ def find_engine(chosen=None, own=False, platform="PS4"):
         if engine.is_file():
             return engine
     if INSTALLED:
-        raise PlayError("The engine is missing. Run the ps4-runtime setup again.")
+        raise PlayError("The engine is missing. Run the BothGen setup again.")
     raise PlayError("No engine found. Build it with build-engine.bat, or put shadPS4.exe "
                     f"(with any files it came with) in {STATE / 'engine'}")
 

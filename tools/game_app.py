@@ -573,7 +573,7 @@ def already_open(state):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Open the ps4-runtime app window.")
+    parser = argparse.ArgumentParser(description="Open the BothGen app window.")
     parser.add_argument("--pick-folder", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-window", action="store_true", help="only print the address, for development")
     args = parser.parse_args()
@@ -581,7 +581,7 @@ def main():
         return pick_folder()
     if play_game.LINKED and not play_game.LINKED.is_dir():
         raise play_game.PlayError(f"Your games and saves should be in {play_game.LINKED}, but that folder is not there. "
-                                  "Put it back, or run the ps4-runtime setup again to choose another place.")
+                                  "Put it back, or run the BothGen setup again to choose another place.")
     STATE.mkdir(parents=True, exist_ok=True)
     if url := already_open(STATE):
         open_window(url)
@@ -624,5 +624,5 @@ if __name__ == "__main__":
         if sys.platform == "win32":
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, f"The app could not start:\n{error}\n\nDetails: {place / 'app-error.txt'}",
-                                             "ps4-runtime", 0x10)
+                                             "BothGen", 0x10)
         raise

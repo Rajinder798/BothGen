@@ -1,6 +1,7 @@
 # What to test next
 
-Written on 29 December 2026, after setup 0.4.0 was made.
+Written on 29 December 2026, after setup 0.4.0 was made. That setup and its icon still have the old
+name, ps4-runtime; the next one is called BothGen.
 
 ## A. The installed app
 

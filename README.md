@@ -1,8 +1,10 @@
-# PS4 Runtime
+# BothGen
 
-**An experimental PS4 compatibility runtime for x86-64 PCs, with Windows as the first target.** The long-term user experience is: install the runtime once, register a **supported** game, and launch it from a normal desktop or Start-menu shortcut. The game should have its own window, input, audio, saves, diagnostics, and predictable shutdown, without a traditional emulator library UI or repeated setup.
+**An experimental Windows app that starts PS4 and PS5 games from one window.** You choose a game folder that you dumped from your own console, and the app picks the right engine, settings and saves. Until 29 December 2026 the project was called PS4 Runtime (`ps4-runtime`); older records, some file names and the program folders keep that name.
 
-**Project status: research and homebrew validation, not a playable-game release.** No commercial PS4 game has been established as playable by this project. No PS5 support is implemented. Compatibility with every PlayStation game is an aspiration, not a promise.
+**Project status: early testing on one laptop, not a release.** The owner has played long sessions of one PS4 game, God of War III Remastered, at about 60 FPS on this project's own shadPS4-based engine ([record](docs/play-game.md)). One PS5 game, Astro Bot, reaches its first level at 10 to 30 FPS on a separate third-party engine ([record](docs/ps5-engine.md)). No other commercial game has been tested. This is not a compatibility promise, and no build is approved for sharing.
+
+BothGen is not made or approved by Sony. No games, firmware or keys are included, and nothing here decrypts games.
 
 This README is a project overview and **proposed execution plan**, not a record that uncompleted milestones have shipped. For authoritative acceptance evidence and individual tasks, use the [roadmap](docs/roadmap.md), [architecture](docs/architecture.md), and [product vision and acceptance gates](docs/product-vision.md).
 
@@ -17,7 +19,7 @@ The intended architecture is a **compatibility layer with native guest CPU execu
 | Area | Verified today | Not yet demonstrated |
 | --- | --- | --- |
 | Original C++ tool | ELF inspection, read-only inventories of declared SCE import modules/libraries/NIDs, relocations and startup metadata (TLS template, process parameters), and a tightly restricted synthetic mapped-code probe returning `42`, with segment, zero-fill, and protection checks | Arbitrary PS4 ELF/SELF execution, import resolution, applying relocations, TLS allocation, or commercial games |
-| PS4 guest startup (separate research engine) | Pinned shadPS4 research build runs selected OpenOrbis `hello_world` with observed guest entry, strict imports, messages, delay, and bounded cleanup | An integrated distributable PS4 Runtime engine |
+| PS4 guest startup (separate research engine) | Pinned shadPS4 research build runs selected OpenOrbis `hello_world` with observed guest entry, strict imports, messages, delay, and bounded cleanup | An integrated distributable BothGen engine |
 | Kernel-like services | Independent homebrew roundtrip for file read/write/seek and thread create/join, with checked data | Broad PS4 library/API compatibility |
 | Video | Original CPU-framebuffer `VideoOut` fixtures reach the research engine's Vulkan presentation path with pixel-checked captures | PS4 GNM command/shader translation validated for an actual game |
 | Input | Keyboard-mapped guest Cross reads; physical USB DualSense Cross, Circle, D-pad and selected stick tests; one isolated USB disconnect/reconnect cycle | General controller reliability, Bluetooth, broad mappings, and robust hotplug in the normal live profile |
@@ -25,7 +27,7 @@ The intended architecture is a **compatibility layer with native guest CPU execu
 | Combined live research | One fixed original homebrew runs continuous input-driven graphics with guest audio, and normal user-initiated window close has been observed | Fully accepted interactive G4 homebrew or commercial-game playability |
 | Windows launch experience | Source-based fixture registration, repeat launches, local shortcuts, structured session logs, optional Settings window, and tested log/Mute-Half-Full preferences | Installable, redistributable, Python-free one-click supported-game product |
 | Release compliance | Narrow pinned dependency audits, patched research AAC replacement, and an offline-verifiable FFmpeg source input kit | Completed Windows dependency/license/source-material audit and approval to redistribute the engine |
-| PS5 | No PS5-specific runtime work is verified. The launcher can start a separate third-party engine; see [PS5 engine](docs/ps5-engine.md) | PS5 loading, services, graphics, homebrew, or games |
+| PS5 | No PS5 engine work of this project's own beyond two small patches. The app builds and starts a separate third-party engine; see [PS5 engine](docs/ps5-engine.md) | A playable, steady PS5 game |
 
 **Important separation:** The standalone `ps4-runtime.exe` inspector/probe and the pinned, separately built shadPS4 research engine are **not the same integrated runtime**. Successful research-engine fixtures must not be described as general executable support in the standalone tool.
 
@@ -187,7 +189,7 @@ This project grew from studying the game-specific [God of War III PC runtime](ht
 
 Copyright (C) 2026 Rajinder Singh.
 
-PS4 Runtime's original code, build scripts, configuration and documentation are
+BothGen's original code, build scripts, configuration and documentation are
 free software: you can redistribute and/or modify them under the GNU General
 Public License as published by the Free Software Foundation, either version 2
 of the License, or (at your option) any later version (`GPL-2.0-or-later`).

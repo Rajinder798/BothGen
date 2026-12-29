@@ -1,10 +1,10 @@
-# Product vision — PS4 Runtime for Windows
+# Product vision — BothGen for Windows
 
 Status: target design, not a claim of current compatibility.
 
 ## The owner's non-negotiable end-user goal
 
-Install PS4 Runtime **once** on Windows 10/11 x86-64. Thereafter, double-click an installed, **supported**, lawfully obtained PS4 game's desktop/Start-menu shortcut (or a specifically registered supported file type) and have the game launch directly, without opening a separate emulator library/interface or configuring the runtime manually on each launch. The game should have its own window/fullscreen, sound, input, saves, understandable errors and clean exit. Setup prompts are acceptable for missing prerequisites, especially at first launch.
+Install BothGen **once** on Windows 10/11 x86-64. Thereafter, double-click an installed, **supported**, lawfully obtained PS4 game's desktop/Start-menu shortcut (or a specifically registered supported file type) and have the game launch directly, without opening a separate emulator library/interface or configuring the runtime manually on each launch. The game should have its own window/fullscreen, sound, input, saves, understandable errors and clean exit. Setup prompts are acceptable for missing prerequisites, especially at first launch.
 
 Broad coverage of the PS4 library is the long-term ambition, never a present 100% compatibility guarantee. Windows does not execute PS4 ELF/SELF as PE files natively; double-click integration invokes the compatibility runtime.
 
@@ -24,7 +24,7 @@ The owner's intended product is **one Windows-first compatibility platform** tha
 
 ## User-controlled settings (first-class product requirement)
 
-The user may open **PS4 Runtime Settings** at any time, choose their preferences, and save them persistently. First launch must offer sensible auto-detected defaults; a successful double-click on an already configured and supported title must never require reopening Settings. Users may override defaults globally **and per title**, reset overrides to defaults, and inspect effective settings and compatibility warnings.
+The user may open **BothGen settings** at any time, choose their preferences, and save them persistently. First launch must offer sensible auto-detected defaults; a successful double-click on an already configured and supported title must never require reopening Settings. Users may override defaults globally **and per title**, reset overrides to defaults, and inspect effective settings and compatibility warnings.
 
 Settings planned for implementation as the related subsystems become functional:
 - Graphics: renderer/backend when supported, resolution/scaling, fullscreen/windowed, V-Sync, frame pacing/caps, shader cache, and device selection.

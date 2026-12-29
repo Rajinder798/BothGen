@@ -1,6 +1,6 @@
 # The installed app
 
-`ps4-runtime-setup.exe` installs the app window, this project's PS4 engine and a private copy of
+`BothGen-setup.exe` installs the app window, this project's PS4 engine and a private copy of
 Python for one Windows user, without administrator rights. It adds a Start menu and a desktop
 shortcut, and an entry in Windows' list of installed apps.
 
@@ -9,6 +9,8 @@ its libraries is not finished, so the setup must not be published or given to ot
 under `build/`, which Git ignores.
 
 ## Where things go
+
+The folders keep the project's old name, so an update finds the saves and settings that are there.
 
 | What | Where |
 | --- | --- |
