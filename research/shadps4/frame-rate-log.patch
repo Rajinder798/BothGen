@@ -1,0 +1,70 @@
+diff --git a/src/core/libraries/videoout/driver.cpp b/src/core/libraries/videoout/driver.cpp
+index 8d8d988..9ff165a 100644
+--- a/src/core/libraries/videoout/driver.cpp
++++ b/src/core/libraries/videoout/driver.cpp
+@@ -1,6 +1,10 @@
+ // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <chrono>
++#include <optional>
++#include <utility>
++
+ #include "common/assert.h"
+ #include "common/debug.h"
+ #include "common/thread.h"
+@@ -8,6 +12,7 @@
+ #include "core/emulator_settings.h"
+ #include "core/libraries/kernel/time.h"
+ #include "core/libraries/videoout/driver.h"
++#include "core/libraries/videoout/frame_stats.h"
+ #include "core/libraries/videoout/videoout_error.h"
+ #include "imgui/renderer/imgui_core.h"
+ #include "video_core/amdgpu/liverpool.h"
+@@ -355,11 +360,38 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+         return {};
+     };
+ 
++    // PS4 Runtime research, 28 December 2026: put the frame rate the player sees in the log.
++    using Clock = std::chrono::steady_clock;
++    FrameStats frame_stats;
++    const auto first_present = Clock::now();
++    std::optional<Clock::time_point> last_flip;
++    const auto record_frame = [&] {
++        const auto now = Clock::now();
++        const auto last = std::exchange(last_flip, now);
++        if (!last) {
++            return;
++        }
++        const double ms = std::chrono::duration<double, std::milli>(now - *last).count();
++        const auto at = std::chrono::duration_cast<std::chrono::seconds>(now - first_present);
++        if (ms >= 200.0) {
++            LOG_INFO(Lib_VideoOut, "Frame freeze: no new frame for {:.0f} ms, at {} s", ms,
++                     at.count());
++        }
++        if (const auto stats = frame_stats.Add(ms)) {
++            LOG_INFO(Lib_VideoOut,
++                     "Frame rate: {:.1f} average, {:.1f} 1% low, longest {:.0f} ms, {} slow; "
++                     "{} frames in {:.1f} s, at {} s",
++                     stats->average_fps, stats->low_fps, stats->longest_ms, stats->slow_frames,
++                     stats->frames, stats->seconds, at.count());
++        }
++    };
++
+     while (!token.stop_requested()) {
+         timer.Start();
+ 
+         if (DebugState.IsGuestThreadsPaused()) {
+             DrawLastFrame();
++            last_flip.reset(); // A pause is not a freeze.
+             timer.End();
+             continue;
+         }
+@@ -378,6 +410,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+                 }
+             } else {
+                 Flip(request);
++                record_frame();
+                 FRAME_END;
+             }
+         }

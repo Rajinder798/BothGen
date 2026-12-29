@@ -1,0 +1,298 @@
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index cd439e6..688f6cf 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -145,15 +145,17 @@ void Liverpool::Process(std::stop_token stoken) {
+             if (only_polled) {
+                 // The queue did nothing but test a label the game has yet to write.
+                 using namespace VideoCore::GraphicsThread;
+-                waited_ns[static_cast<size_t>(WaitFor::Game)] +=
+-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                        std::chrono::steady_clock::now() - resumed_at)
+-                        .count();
+                 // Testing again at once takes locks and power that the game's threads could use.
+                 // This is about a microsecond.
++                is_waiting.store(true, std::memory_order_relaxed);
+                 for (int i = 0; i < 16; ++i) {
+                     _mm_pause();
+                 }
++                is_waiting.store(false, std::memory_order_relaxed);
++                waited_ns[static_cast<size_t>(WaitFor::Game)] +=
++                    std::chrono::duration_cast<std::chrono::nanoseconds>(
++                        std::chrono::steady_clock::now() - resumed_at)
++                        .count();
+             }
+ 
+             if (task.done()) {
+diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
+index 625a488..b5abc46 100644
+--- a/src/video_core/buffer_cache/buffer_cache.cpp
++++ b/src/video_core/buffer_cache/buffer_cache.cpp
+@@ -228,6 +228,8 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+         const auto [data, offset] = stream_buffer.Map(size, instance.UniformMinAlignment());
+         memory->CopySparseMemory(device_addr, data, size);
+         stream_buffer.Commit();
++        ++num_streamed;
++        streamed_bytes += size;
+         return {&stream_buffer, offset};
+     }
+     const u64 first_block = device_addr >> block_shift;
+diff --git a/src/video_core/buffer_cache/buffer_cache.h b/src/video_core/buffer_cache/buffer_cache.h
+index 613a0a0..2024487 100644
+--- a/src/video_core/buffer_cache/buffer_cache.h
++++ b/src/video_core/buffer_cache/buffer_cache.h
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include <deque>
++#include <utility>
+ #include <boost/container/small_vector.hpp>
+ 
+ #include "common/enum.h"
+@@ -112,6 +113,11 @@ public:
+     /// Attempts to obtain a buffer without modifying the cache contents.
+     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
+ 
++    /// Small buffers copied for draws since the last call, and their size.
++    [[nodiscard]] std::pair<u64, u64> TakeStreamed() noexcept {
++        return {std::exchange(num_streamed, 0), std::exchange(streamed_bytes, 0)};
++    }
++
+     /// Return true when a region is modified from the CPU
+     [[nodiscard]] bool IsRegionCpuModified(VAddr addr, size_t size);
+ 
+@@ -163,6 +169,8 @@ private:
+     std::unique_ptr<MemoryTracker> memory_tracker;
+ 
+     StreamBuffer stream_buffer;
++    u64 num_streamed{};
++    u64 streamed_bytes{};
+     Buffer gds_buffer;
+     std::unique_ptr<Buffer> null_index_buffer;
+     RangeSet gpu_modified_ranges;
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 1725546..705ac7c 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -62,11 +62,13 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
+ 
+     // PS4 Runtime research, 28 December 2026: on a 4 GB card these limits were so low that images
+     // left as soon as 1.2 GB were in use. God of War III then moved 17 GB in 18 minutes, with more
+-    // than half of the card unused. Nothing leaves now while half of the budget is free.
++    // than half of the card unused.
++    // 29 December 2026: half was still too low. Textures left while 1.7 GB of the card were free,
++    // and up to 9 GB of them came back in 10 seconds.
+     const u64 budget = instance.GetTotalMemoryBudget();
+-    trigger_gc_memory = budget / 100 * 50;
+-    pressure_gc_memory = budget / 100 * 65;
+-    critical_gc_memory = budget / 100 * 82;
++    trigger_gc_memory = budget / 100 * 82;
++    pressure_gc_memory = budget / 100 * 90;
++    critical_gc_memory = budget / 100 * 96;
+     LOG_INFO(Render_Vulkan, "Video memory: {} MB to use, images leave from {}, {} and {} MB",
+              budget / 1_MB, trigger_gc_memory / 1_MB, pressure_gc_memory / 1_MB,
+              critical_gc_memory / 1_MB);
+@@ -180,15 +182,39 @@ void TextureCache::ReleaseReadbacks() {
+     }
+ }
+ 
++u64 TextureCache::RemovalKey(const ImageInfo& info) {
++    return HashCombine(info.guest_address,
++                       u64{info.guest_size} << 32 | static_cast<u32>(info.pixel_format));
++}
++
++void TextureCache::MarkReplacedTextures(ImageId image_id, u64 size) {
++    const Image& source = slot_images[image_id];
++    ForEachImageInRegion(source.info.guest_address, size, [&](ImageId id, Image& other) {
++        if (id != image_id && False(other.flags & ImageFlagBits::GpuModified) &&
++            !AliasCopyExtent(source.info, other.info)) {
++            other.flags |= ImageFlagBits::GpuDirty;
++        }
++    });
++}
++
+ void TextureCache::CountUpload(Image& image) {
+     using namespace std::chrono_literals;
+     const u64 bytes = image.info.guest_size;
+     if (image.num_uploads++ == 0) {
+-        ++upload_stats.first;
+-        upload_stats.first_bytes += bytes;
++        auto& [count, total] = [&]() -> auto& {
++            const auto it = removed_images.find(RemovalKey(image.info));
++            if (it == removed_images.end()) {
++                return upload_stats.first;
++            }
++            const Removal reason = it->second;
++            removed_images.erase(it);
++            return reason == Removal::Evicted ? upload_stats.evicted : upload_stats.replaced;
++        }();
++        ++count;
++        total += bytes;
+     } else {
+-        ++upload_stats.again;
+-        upload_stats.again_bytes += bytes;
++        ++upload_stats.again.count;
++        upload_stats.again.bytes += bytes;
+         if (bytes * image.num_uploads > upload_stats.most_bytes) {
+             upload_stats.most_bytes = bytes * image.num_uploads;
+             upload_stats.most =
+@@ -199,11 +225,18 @@ void TextureCache::CountUpload(Image& image) {
+     }
+     const auto now = std::chrono::steady_clock::now();
+     if (now - upload_stats.since >= 10s) {
++        const auto megabytes = [](u64 bytes) { return static_cast<double>(bytes) / 1_MB; };
++        const auto [streamed, streamed_bytes] = buffer_cache.TakeStreamed();
+         LOG_INFO(Render_Vulkan,
+-                 "Textures from the game: {} new, {:.1f} MB; {} again, {:.1f} MB; most often {}",
+-                 upload_stats.first, static_cast<double>(upload_stats.first_bytes) / 1_MB,
+-                 upload_stats.again, static_cast<double>(upload_stats.again_bytes) / 1_MB,
+-                 upload_stats.most.empty() ? "none" : upload_stats.most);
++                 "Textures from the game: {} new, {:.1f} MB; {} back after they left for space, "
++                 "{:.1f} MB; {} back after another replaced them, {:.1f} MB; {} again, {:.1f} MB, "
++                 "most often {}; {} MB of video memory used; {} small buffers copied, {:.1f} MB",
++                 upload_stats.first.count, megabytes(upload_stats.first.bytes),
++                 upload_stats.evicted.count, megabytes(upload_stats.evicted.bytes),
++                 upload_stats.replaced.count, megabytes(upload_stats.replaced.bytes),
++                 upload_stats.again.count, megabytes(upload_stats.again.bytes),
++                 upload_stats.most.empty() ? "none" : upload_stats.most, total_used_memory / 1_MB,
++                 streamed, megabytes(streamed_bytes));
+         upload_stats = {.since = now};
+     }
+ }
+@@ -373,6 +406,12 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+ 
+     image.saved_generation = image.alias_generation;
+ 
++    // Textures made from what was in this memory before are out of date. Not for the small results
++    // that come every frame (IfUnchanged): they only share padding with their neighbours.
++    if (!if_unchanged) {
++        MarkReplacedTextures(image_id, copy_size);
++    }
++
+     if (is_background) {
+         if (discard_buffer_cache) {
+             // The buffer cache loads these pages again and takes the pending result with them.
+@@ -493,7 +532,7 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
+     ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
+     for (const ImageId id : deleted_images) {
+         // TODO: Download image data back to host.
+-        FreeImage(id);
++        FreeImage(id, Removal::Unmapped);
+     }
+ }
+ 
+@@ -577,10 +616,21 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
+                                                            ImageId cache_image_id,
+                                                            ImageId merged_image_id) {
+     static constexpr u64 NUM_FRAMES_BEFORE_REMOVAL = 32;
++    static constexpr u64 NUM_FRAMES_FOR_TEXTURES = 300;
+ 
+     auto& cache_image = slot_images[cache_image_id];
++    // PS4 Runtime research, 29 December 2026: the first number is in submissions, and one frame has
++    // many. Two textures whose memory overlaps a little, as their padding is counted in, removed
++    // each other over and over. Textures the game itself wrote are watched for writes, so both can
++    // stay. A result of the GPU keeps the old rule, because it may be about to reuse the memory.
++    const auto& usage = cache_image.usage;
++    const bool are_plain_textures =
++        binding == BindingType::Texture && False(cache_image.flags & ImageFlagBits::GpuModified) &&
++        !usage.storage && !usage.render_target && !usage.depth_target && !usage.vo_surface;
+     const bool safe_to_delete =
+-        scheduler.CurrentTick() - cache_image.tick_accessed_last > NUM_FRAMES_BEFORE_REMOVAL;
++        are_plain_textures
++            ? gc_tick > cache_image.tick + NUM_FRAMES_FOR_TEXTURES
++            : scheduler.CurrentTick() - cache_image.tick_accessed_last > NUM_FRAMES_BEFORE_REMOVAL;
+ 
+     // Equal address
+     if (image_info.guest_address == cache_image.info.guest_address) {
+@@ -1388,7 +1438,7 @@ void TextureCache::GarbageCollectImages() {
+             queued_bytes += image.info.guest_size;
+             download_queue.push_back(image_id);
+         } else {
+-            FreeImage(image_id);
++            FreeImage(image_id, Removal::Evicted);
+         }
+         if (total_used_memory < critical_gc_memory) {
+             if (aggresive) {
+@@ -1431,7 +1481,7 @@ void TextureCache::GarbageCollectImages() {
+     }
+ 
+     for (const auto& image_id : download_queue) {
+-        DeleteImage(image_id);
++        DeleteImage(image_id, Removal::Evicted);
+     }
+ }
+ 
+@@ -1489,8 +1539,14 @@ void TextureCache::TouchImage(Image& image) {
+     image.gpu_hash = 0;
+ }
+ 
+-void TextureCache::DeleteImage(ImageId image_id) {
++void TextureCache::DeleteImage(ImageId image_id, Removal reason) {
+     Image& image = slot_images[image_id];
++    if (reason != Removal::Unmapped && GraphicsThread::is_current) {
++        if (removed_images.size() >= 50000) {
++            removed_images.clear();
++        }
++        removed_images[RemovalKey(image.info)] = reason;
++    }
+     ASSERT_MSG(image.IsUntracked(), "Image was not untracked");
+     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered), "Image was not unregistered");
+ 
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index 50bd9a9..c2eee2f 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -419,6 +419,13 @@ private:
+         bool done{};
+     };
+ 
++    /// Why an image left the cache.
++    enum class Removal : u8 { Replaced, Evicted, Unmapped };
++    static u64 RemovalKey(const ImageInfo& info);
++
++    /// The GPU wrote new contents over this memory: textures loaded from it have to load again.
++    void MarkReplacedTextures(ImageId image_id, u64 size);
++
+     /// Reports how much texture data came from guest memory, and how much of it repeatedly.
+     void CountUpload(Image& image);
+     void StartReadback(VAddr addr, u64 size, const Vulkan::StagingBufferRef& staging);
+@@ -429,19 +436,19 @@ private:
+     void UnregisterMeta(VAddr address, u64 owner_uid);
+ 
+     /// Removes the image and any views/surface metas that reference it.
+-    void DeleteImage(ImageId image_id);
++    void DeleteImage(ImageId image_id, Removal reason);
+ 
+     /// Touch the image in the LRU cache.
+     void TouchImage(Image& image);
+ 
+     /// Removes image from the cache and schedules it for deletion.
+-    void FreeImage(ImageId image_id) {
++    void FreeImage(ImageId image_id, Removal reason = Removal::Replaced) {
+         {
+             std::scoped_lock lk{slot_images[image_id].mutex};
+             UntrackImage(image_id);
+         }
+         UnregisterImage(image_id);
+-        DeleteImage(image_id);
++        DeleteImage(image_id, reason);
+     }
+ 
+     void GarbageCollectImages();
+@@ -496,9 +503,14 @@ private:
+     std::atomic<u64> images_epoch{1};
+     AnswerTable<5, ImageId, 2048> exact_images;
+     BackgroundDisposer<UniqueImage> image_disposer;
++    absl::flat_hash_map<u64, Removal> removed_images;
++    struct Amount {
++        u32 count;
++        u64 bytes;
++    };
+     struct {
+-        u32 first, again;
+-        u64 first_bytes, again_bytes, most_bytes;
++        Amount first, evicted, replaced, again;
++        u64 most_bytes;
+         std::string most;
+         std::chrono::steady_clock::time_point since;
+     } upload_stats{};

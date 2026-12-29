@@ -1,0 +1,83 @@
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index d39cb4e..1dfc5e2 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -18,6 +18,7 @@
+ #include "video_core/amdgpu/liverpool.h"
+ #include "video_core/cache_storage.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
++#include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+@@ -487,11 +488,12 @@ bool PipelineCache::RefreshGraphicsKey() {
+     const auto& regs = liverpool->regs;
+     auto& key = graphics_key;
+ 
+-    const bool db_enabled = regs.depth_buffer.DepthValid() || regs.depth_buffer.StencilValid();
++    const bool db_enabled = GetEffectiveDepthStencilState(regs).needs_attachment;
+ 
+-    key.z_format = regs.depth_buffer.DepthValid() ? regs.depth_buffer.z_info.format
+-                                                  : AmdGpu::DepthBuffer::ZFormat::Invalid;
+-    key.stencil_format = regs.depth_buffer.StencilValid()
++    key.z_format = db_enabled && regs.depth_buffer.DepthValid()
++                       ? regs.depth_buffer.z_info.format
++                       : AmdGpu::DepthBuffer::ZFormat::Invalid;
++    key.stencil_format = db_enabled && regs.depth_buffer.StencilValid()
+                              ? regs.depth_buffer.stencil_info.format
+                              : AmdGpu::DepthBuffer::StencilFormat::Invalid;
+     key.depth_clamp_enable = !regs.depth_render_override.disable_viewport_clamp;
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 0bb97f7..006079c 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -15,6 +15,7 @@
+ #include "video_core/buffer_cache/buffer_cache.h"
+ #include "video_core/frame_trace.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
++#include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+@@ -132,8 +133,7 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
+         image.binding.is_target = 1u;
+     }
+ 
+-    if ((regs.depth_control.depth_enable && regs.depth_buffer.DepthValid()) ||
+-        (regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid())) {
++    if (GetEffectiveDepthStencilState(regs).needs_attachment) {
+         const auto htile_address = regs.depth_htile_data_base.GetAddress();
+         const auto& hint = liverpool->last_db_extent;
+         auto& [image_id, desc] = db_desc;
+@@ -1644,16 +1644,16 @@ void Rasterizer::UpdateDepthStencilState() const {
+     const auto& regs = liverpool->regs;
+     auto& dynamic_state = scheduler.GetDynamicState();
+ 
+-    const auto depth_test_enabled =
+-        regs.depth_control.depth_enable && regs.depth_buffer.DepthValid();
++    const auto depth_stencil = GetEffectiveDepthStencilState(regs);
++    const bool depth_test_enabled = depth_stencil.depth_test_enable;
+     dynamic_state.SetDepthTestEnabled(depth_test_enabled);
++    dynamic_state.SetDepthWriteEnabled(depth_stencil.depth_write_enable &&
++                                       !regs.depth_render_control.depth_clear_enable);
+     if (depth_test_enabled) {
+-        dynamic_state.SetDepthWriteEnabled(regs.depth_control.depth_write_enable &&
+-                                           !regs.depth_render_control.depth_clear_enable);
+         dynamic_state.SetDepthCompareOp(LiverpoolToVK::CompareOp(regs.depth_control.depth_func));
+     }
+ 
+-    const auto depth_bounds_test_enabled = regs.depth_control.depth_bounds_enable;
++    const bool depth_bounds_test_enabled = depth_stencil.depth_bounds_enable;
+     dynamic_state.SetDepthBoundsTestEnabled(depth_bounds_test_enabled);
+     if (depth_bounds_test_enabled) {
+         dynamic_state.SetDepthBounds(regs.depth_bounds_min, regs.depth_bounds_max);
+@@ -1669,8 +1669,7 @@ void Rasterizer::UpdateDepthStencilState() const {
+             (front ? regs.poly_offset.front_scale : regs.poly_offset.back_scale) / 16.f);
+     }
+ 
+-    const auto stencil_test_enabled =
+-        regs.depth_control.stencil_enable && regs.depth_buffer.StencilValid();
++    const bool stencil_test_enabled = depth_stencil.stencil_test_enable;
+     dynamic_state.SetStencilTestEnabled(stencil_test_enabled);
+     if (stencil_test_enabled) {
+         const StencilOps front_ops{

@@ -1,0 +1,379 @@
+diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
+index 94116ce..582d4dd 100644
+--- a/src/video_core/buffer_cache/buffer_cache.cpp
++++ b/src/video_core/buffer_cache/buffer_cache.cpp
+@@ -218,8 +218,13 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+     const bool is_written = True(flags & ObtainBufferFlags::IsWritten);
+     const bool is_texel_buffer = True(flags & ObtainBufferFlags::IsTexelBuffer);
+     const bool skip_stream_buffer = True(flags & ObtainBufferFlags::IgnoreStreamBuffer);
++    // GPU writes are tracked per page, so a write needs the newest contents of whole pages.
++    const VAddr pending_start = is_written ? PageManager::GetPageAddr(device_addr) : device_addr;
++    const VAddr pending_end =
++        is_written ? PageManager::GetNextPageAddr(device_addr + size - 1) : device_addr + size;
++    const auto pending = texture_cache.PendingReadbacks(pending_start, pending_end - pending_start);
+     // For read-only buffers use device local stream buffer to reduce renderpass breaks.
+-    if (!is_written && !skip_stream_buffer && size <= STREAM_THRESHOLD &&
++    if (!is_written && !skip_stream_buffer && size <= STREAM_THRESHOLD && pending.empty() &&
+         !IsRegionGpuModified(device_addr, size)) {
+         const auto [data, offset] = stream_buffer.Map(size, instance.UniformMinAlignment());
+         memory->CopySparseMemory(device_addr, data, size);
+@@ -233,7 +238,21 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+     if (is_written) {
+         texture_cache.MarkAsMaybeGpuDirty(device_addr, size);
+     }
+-    SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
++    const bool is_from_image =
++        SynchronizeMemory(arena, device_addr, size, is_written, is_texel_buffer);
++    if (!pending.empty()) {
++        for (auto [source, copy] : pending) {
++            copy.dstOffset += arena->Offset(pending_start);
++            // An image copied just now is at least as new as its own readback.
++            if (!is_from_image) {
++                runtime.CopyBuffer(source, arena, std::span{&copy, 1});
++            }
++        }
++        if (is_written) {
++            // From here on the buffer is the newest. The readback must not come back later.
++            texture_cache.WriteDuringReadback(pending_start, pending_end - pending_start);
++        }
++    }
+     if (is_written) {
+         gpu_modified_ranges.Add(device_addr, size);
+     }
+@@ -244,10 +263,15 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
+     if (IsRegionGpuModified(device_addr, size)) {
+         return ObtainBuffer(device_addr, size);
+     }
++    const auto pending = texture_cache.PendingReadbacks(device_addr, size);
+     const auto staging = staging_pool.Request(size, VideoCore::MemoryType::HostUncached,
+                                               instance.StorageMinAlignment());
+     memory->CopySparseMemory(device_addr, staging.mapped, staging.size);
+     staging.Flush();
++    for (auto [source, copy] : pending) {
++        copy.dstOffset += staging.offset;
++        runtime.CopyBuffer(source, staging.buffer, std::span{&copy, 1});
++    }
+     return {staging.buffer, staging.offset};
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 006079c..4ad5ad4 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1406,6 +1406,7 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
+     }
+     if (!dst_gds && !buffer_cache.IsRegionGpuModified(dst, num_bytes)) {
+         if (!src_gds && !buffer_cache.IsRegionGpuModified(src, num_bytes) &&
++            !texture_cache.HasPendingReadback(src, num_bytes) &&
+             !texture_cache.FindImageFromRange(src, num_bytes)) {
+             // Both buffers were not transferred to GPU yet. Can safely copy in host memory.
+             std::memcpy(std::bit_cast<void*>(dst), std::bit_cast<void*>(src), num_bytes);
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 2e5c6f1..e062fb9 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -28,6 +28,7 @@ static constexpr u32 MAX_IMAGES = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_IMAGE_VIEWS = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_SAMPLERS = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_ALIAS_REPORTS = 64;
++static constexpr u64 MAX_READBACK_BYTES = 256_MB;
+ 
+ [[nodiscard]] static std::optional<Extent3D> AliasCopyExtent(const ImageInfo& src,
+                                                              const ImageInfo& dst) {
+@@ -79,7 +80,121 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
+ 
+ TextureCache::~TextureCache() = default;
+ 
++// PS4 Runtime research, 28 December 2026: readbacks nobody waits for. Games unpack textures on the
++// GPU and use them right away. The engine loads a texture from guest memory, so it used to stop
++// until the unpacked data had arrived there, about 0.1 seconds at a time while an area loads. Now
++// the GPU copies from the staging buffer that is on its way to guest memory.
++bool TextureCache::HasPendingReadback(VAddr addr, u64 size) {
++    if (num_readbacks.load(std::memory_order_acquire) == 0) {
++        return false;
++    }
++    std::scoped_lock lk{readbacks_mutex};
++    return std::ranges::any_of(readbacks, [&](const auto& readback) {
++        return !readback->done && readback->pages.Overlaps(addr, size);
++    });
++}
++
++SmallVector<TextureCache::PendingCopy, 4> TextureCache::PendingReadbacks(VAddr addr, u64 size) {
++    SmallVector<PendingCopy, 4> copies;
++    if (num_readbacks.load(std::memory_order_acquire) == 0) {
++        return copies;
++    }
++    std::scoped_lock lk{readbacks_mutex};
++    for (const auto& readback : readbacks) {
++        if (readback->done) {
++            continue;
++        }
++        readback->pages.ForEachIntact(addr, size, [&](VAddr start, u64 bytes) {
++            copies.push_back({
++                .buffer = readback->staging.buffer,
++                .copy = {.srcOffset = readback->staging.offset + (start - readback->addr),
++                         .dstOffset = start - addr,
++                         .size = bytes},
++            });
++        });
++    }
++    readback_stats.served += !copies.empty();
++    return copies;
++}
++
++void TextureCache::StartReadback(VAddr addr, u64 size, const Vulkan::StagingBufferRef& staging) {
++    auto readback = std::make_shared<Readback>(addr, size, ReadbackPages{addr, size}, staging);
++    {
++        std::scoped_lock lk{readbacks_mutex};
++        readback->pages.ForEachWatched([&](VAddr start, u64 bytes) {
++            page_manager.UpdatePageWatchers(start, bytes, PageOp::Track);
++        });
++        readbacks.push_back(readback);
++        num_readbacks.store(static_cast<u32>(readbacks.size()), std::memory_order_release);
++    }
++    readback_bytes += size;
++    ++readback_stats.started;
++    readback_stats.bytes += size;
++    scheduler.DeferPriorityOperation(
++        [this, readback = std::move(readback)] { CompleteReadback(*readback); });
++}
++
++void TextureCache::CompleteReadback(Readback& readback) {
++    std::scoped_lock lk{readbacks_mutex};
++    if (readback.done) {
++        return;
++    }
++    readback.staging.Invalidate();
++    readback.pages.ForEachIntact(readback.addr, readback.size, [&](VAddr start, u64 bytes) {
++        Core::Memory::Instance()->TryWriteBacking(
++            std::bit_cast<u8*>(start), readback.staging.mapped + (start - readback.addr), bytes);
++    });
++    readback.pages.ForEachWatched([&](VAddr start, u64 bytes) {
++        page_manager.UpdatePageWatchers(start, bytes, PageOp::Untrack);
++    });
++    readback.done = true;
++}
++
++void TextureCache::CompleteAllReadbacks() {
++    // The caller has waited for the GPU, so everything has arrived in the staging buffers.
++    for (const auto& readback : readbacks) {
++        CompleteReadback(*readback);
++    }
++}
++
++void TextureCache::ReleaseReadbacks() {
++    using namespace std::chrono_literals;
++    if (num_readbacks.load(std::memory_order_acquire) != 0) {
++        std::scoped_lock lk{readbacks_mutex};
++        while (!readbacks.empty() && readbacks.front()->done) {
++            readback_bytes -= readbacks.front()->size;
++            runtime.GetStagingPool().FreeDeferred(readbacks.front()->staging);
++            readbacks.pop_front();
++        }
++        num_readbacks.store(static_cast<u32>(readbacks.size()), std::memory_order_release);
++    }
++    const auto now = std::chrono::steady_clock::now();
++    if (readback_stats.started + readback_stats.waited != 0 && now - readback_stats.since >= 10s) {
++        LOG_INFO(Render_Vulkan,
++                 "Background readbacks: {} images, {:.1f} MB, used by the GPU before they arrived "
++                 "{} times, waited for {} times",
++                 readback_stats.started, static_cast<double>(readback_stats.bytes) / 1_MB,
++                 readback_stats.served, readback_stats.waited);
++        readback_stats = {.since = now};
++    }
++}
++
++void TextureCache::WriteDuringReadback(VAddr addr, u64 size) {
++    if (num_readbacks.load(std::memory_order_acquire) == 0) {
++        return;
++    }
++    std::scoped_lock lk{readbacks_mutex};
++    for (const auto& readback : readbacks) {
++        if (!readback->done) {
++            readback->pages.Write(addr, size, [&](VAddr page) {
++                page_manager.UpdatePageWatchers(page, ReadbackPages::PageSize, PageOp::Untrack);
++            });
++        }
++    }
++}
++
+ void TextureCache::ProcessDownloadImages() {
++    ReleaseReadbacks();
+     std::unique_lock lk{download_images_mutex};
+     // Images can share guest memory, so the newest contents have to be written last.
+     SmallVector<ImageId, 8> image_ids;
+@@ -93,8 +208,7 @@ void TextureCache::ProcessDownloadImages() {
+     // of the picture, now reaches the game once it is ready, about a frame later. cuesta4's
+     // shadPS4 fork also completes readbacks in the background. So does a small image that the
+     // game recomputes frame after frame, such as God of War III's 8x8 light probes and its 64x32
+-    // volume. Anything else still waits: games unpack textures this way, and the texture is loaded
+-    // from guest memory right after.
++    // volume. Anything else may be needed at once: games unpack textures this way.
+     for (const ImageId image_id : image_ids) {
+         Image& image = slot_images[image_id];
+         if (download_reports.size() < MAX_ALIAS_REPORTS &&
+@@ -112,9 +226,13 @@ void TextureCache::ProcessDownloadImages() {
+                                              format == vk::Format::eR16G16B16A16Uint;
+         const bool is_recurring =
+             image.readback_history.Add(gc_tick + 1, image.info.guest_size, may_hold_packed_texture);
++        const bool can_share = !image.info.props.is_tiled && image.info.resources.levels == 1 &&
++                               readback_bytes + image.info.guest_size <= MAX_READBACK_BYTES;
++        readback_stats.waited += !is_single_value && !is_recurring && !can_share;
+         DownloadImageMemory(image_id, is_single_value || is_recurring
+                                           ? DownloadMemoryFlags::IfUnchanged
+-                                          : DownloadMemoryFlags::Sync);
++                                      : can_share ? DownloadMemoryFlags::Background
++                                                  : DownloadMemoryFlags::Sync);
+     }
+     download_images.clear();
+ }
+@@ -187,6 +305,7 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+     const auto is_priority = True(flags & DownloadMemoryFlags::Priority);
+     const auto discard_buffer_cache = True(flags & DownloadMemoryFlags::DiscardBufferCache);
+     const auto if_unchanged = True(flags & DownloadMemoryFlags::IfUnchanged);
++    const auto is_background = True(flags & DownloadMemoryFlags::Background);
+     ASSERT(!(is_sync && is_priority));
+ 
+     u32 copy_size = 0;
+@@ -223,6 +342,11 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+ 
+     tile_manager.TileImage(image, buffer_copies, download.buffer, download.offset);
+ 
++    if (is_background) {
++        StartReadback(image_addr, copy_size, download);
++        return;
++    }
++
+     const auto write_data = [this, image_id, image_addr, copy_size, download, discard_buffer_cache,
+                              is_sync, if_unchanged] {
+         // The game may have freed or rewritten this memory while the copy was in flight.
+@@ -247,6 +371,7 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+         scheduler.DeferPriorityOperation(std::move(write_data));
+     } else if (is_sync) {
+         scheduler.Finish();
++        CompleteAllReadbacks(); // Older results must not arrive after this one.
+         write_data();
+     } else {
+         scheduler.DeferOperation(std::move(write_data));
+@@ -264,6 +389,7 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
+ }
+ 
+ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
++    WriteDuringReadback(addr, size);
+     const auto pages_start = PageManager::GetPageAddr(addr);
+     const auto pages_end = PageManager::GetNextPageAddr(addr + size - 1);
+ 
+@@ -326,6 +452,7 @@ void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
+ }
+ 
+ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
++    WriteDuringReadback(cpu_addr, size);
+     SmallVector<ImageId, 16> deleted_images;
+     ForEachImageInRegion(cpu_addr, size, [&](ImageId id, Image&) { deleted_images.push_back(id); });
+     for (const ImageId id : deleted_images) {
+@@ -928,7 +1055,8 @@ void TextureCache::RefreshImage(Image& image) {
+     TRACE_HINT(fmt::format("{:x}:{:x}", image.info.guest_address, image.info.guest_size));
+ 
+     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
+-        False(image.flags & ImageFlagBits::CpuDirty)) {
++        False(image.flags & ImageFlagBits::CpuDirty) &&
++        !HasPendingReadback(image.info.guest_address, image.info.guest_size)) {
+         // The image size should be less than page size to be considered MaybeCpuDirty
+         // So this calculation should be very uncommon and reasonably fast
+         // For now we'll just check up to 64 first pixels
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index 1f6e8fa..1ae1929 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -4,6 +4,10 @@
+ #pragma once
+ 
+ #include <array>
++#include <atomic>
++#include <chrono>
++#include <deque>
++#include <memory>
+ #include <mutex>
+ #include <optional>
+ #include <set>
+@@ -19,9 +23,11 @@
+ #include "common/multi_level_page_table.h"
+ #include "common/slot_vector.h"
+ #include "shader_recompiler/resource.h"
++#include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+ #include "video_core/texture_cache/blit_helper.h"
+ #include "video_core/texture_cache/image.h"
+ #include "video_core/texture_cache/image_view.h"
++#include "video_core/texture_cache/readback_pages.h"
+ #include "video_core/texture_cache/sampler.h"
+ #include "video_core/texture_cache/tile_manager.h"
+ 
+@@ -87,6 +93,7 @@ public:
+         Priority = 1 << 1,
+         DiscardBufferCache = 1 << 2,
+         IfUnchanged = 1 << 3, ///< Drop the result if the game reused the memory meanwhile.
++        Background = 1 << 4,  ///< Never wait. The GPU uses the result before guest memory has it.
+     };
+ 
+     struct ImageDesc {
+@@ -135,6 +142,22 @@ public:
+     /// Schedules a copy of pending images for download back to CPU memory.
+     void ProcessDownloadImages();
+ 
++    /// A part of guest memory whose newest contents are still only in a staging buffer.
++    struct PendingCopy {
++        const Buffer* buffer;
++        vk::BufferCopy copy; ///< dstOffset counts from the start of the requested range.
++    };
++
++    /// Whether a background readback has yet to reach this range.
++    [[nodiscard]] bool HasPendingReadback(VAddr addr, u64 size);
++
++    /// Returns what to copy over this range, oldest first. Ask before reading guest memory: a
++    /// readback may complete at any time, but the buffers stay valid while recording.
++    [[nodiscard]] SmallVector<PendingCopy, 4> PendingReadbacks(VAddr addr, u64 size);
++
++    /// Something newer than the pending readbacks now owns this range.
++    void WriteDuringReadback(VAddr addr, u64 size);
++
+     /// Retrieves the image handle of the image with the provided attributes.
+     [[nodiscard]] ImageId FindImage(ImageDesc& desc, bool exact_fmt = false);
+ 
+@@ -386,6 +409,19 @@ private:
+     /// Copies newer GPU contents from other images that share this image's guest memory.
+     void SynchronizeAliases(ImageId image_id);
+ 
++    /// An image on its way to guest memory in the background.
++    struct Readback {
++        VAddr addr;
++        u64 size;
++        ReadbackPages pages;
++        Vulkan::StagingBufferRef staging;
++        bool done{};
++    };
++
++    void StartReadback(VAddr addr, u64 size, const Vulkan::StagingBufferRef& staging);
++    void CompleteReadback(Readback& readback);
++    void CompleteAllReadbacks();
++    void ReleaseReadbacks();
+     void RegisterMeta(VAddr address, MetaDataInfo info);
+     void UnregisterMeta(VAddr address, u64 owner_uid);
+ 
+@@ -441,6 +477,17 @@ private:
+     Common::LRUCache<Sampler> sampler_lru_cache;
+     const bool readback_linear_images;
+     std::mutex download_images_mutex;
++    /// Taken by the GPU command thread, the readback thread and game threads that hit a watched
++    /// page. Only the first adds or removes entries. Take no texture cache lock while holding it.
++    std::mutex readbacks_mutex;
++    std::deque<std::shared_ptr<Readback>> readbacks;
++    std::atomic<u32> num_readbacks{};
++    u64 readback_bytes{};
++    struct {
++        u32 started, served, waited;
++        u64 bytes;
++        std::chrono::steady_clock::time_point since;
++    } readback_stats{};
+     absl::flat_hash_map<VAddr, MetaDataInfo> surface_metas;
+ };
+ DECLARE_ENUM_FLAG_OPERATORS(TextureCache::DownloadMemoryFlags)

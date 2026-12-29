@@ -1,0 +1,28 @@
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index c48ccaf..fa664d2 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -89,8 +89,10 @@ void TextureCache::ProcessDownloadImages() {
+     std::ranges::sort(image_ids, {},
+                       [this](ImageId id) { return slot_images[id].alias_generation; });
+     // PS4 Runtime research, 28 December 2026: waiting for the graphics card here stopped the
+-    // graphics thread for a third of every frame. The game now gets the contents once they are
+-    // ready, about a frame later. cuesta4's shadPS4 fork also completes these in the background.
++    // graphics thread for a third of every frame. A single value, such as the average brightness
++    // of the picture, now reaches the game once it is ready, about a frame later. cuesta4's
++    // shadPS4 fork also completes readbacks in the background. Anything larger still waits:
++    // games unpack textures this way, and the texture is loaded from guest memory right after.
+     for (const ImageId image_id : image_ids) {
+         const Image& image = slot_images[image_id];
+         if (download_reports.size() < MAX_ALIAS_REPORTS &&
+@@ -100,7 +102,9 @@ void TextureCache::ProcessDownloadImages() {
+                      vk::to_string(image.info.pixel_format), image.info.size.width,
+                      image.info.size.height, image.info.guest_size);
+         }
+-        DownloadImageMemory(image_id, DownloadMemoryFlags::IfUnchanged);
++        const bool is_single_value = image.info.size.width == 1 && image.info.size.height == 1;
++        DownloadImageMemory(image_id, is_single_value ? DownloadMemoryFlags::IfUnchanged
++                                                      : DownloadMemoryFlags::Sync);
+     }
+     download_images.clear();
+ }

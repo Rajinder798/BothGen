@@ -1,0 +1,291 @@
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 88ab4fc..639ff5e 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -688,6 +688,7 @@ bool Rasterizer::IsComputeImageCopy(const Pipeline* pipeline) {
+     VideoCore::Image& src_image = desc0.is_written ? image1 : image0;
+     VideoCore::Image& dst_image = desc0.is_written ? image0 : image1;
+     runtime.CopyColorAndDepth(&src_image, &dst_image);
++    texture_cache.MarkGpuWrite(desc0.is_written ? image0_id : image1_id);
+     return true;
+ }
+ 
+@@ -750,6 +751,7 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
+         .extent = image1.info.resources,
+     };
+     runtime.ClearImage(&image1, range, clear);
++    texture_cache.MarkGpuWrite(image1_id);
+     return true;
+ }
+ 
+@@ -1162,13 +1164,15 @@ void Rasterizer::Resolve() {
+     VideoCore::TextureCache::ImageDesc mrt0_desc{liverpool->regs.color_buffers[0], mrt0_hint};
+     VideoCore::TextureCache::ImageDesc mrt1_desc{liverpool->regs.color_buffers[1], mrt1_hint};
+     auto& mrt0_image = texture_cache.GetImage(texture_cache.FindImage(mrt0_desc, true));
+-    auto& mrt1_image = texture_cache.GetImage(texture_cache.FindImage(mrt1_desc, true));
++    const auto mrt1_id = texture_cache.FindImage(mrt1_desc, true);
++    auto& mrt1_image = texture_cache.GetImage(mrt1_id);
+ 
+     ScopeMarkerBegin(fmt::format("Resolve:MRT0={:#x}:MRT1={:#x}",
+                                  liverpool->regs.color_buffers[0].Address(),
+                                  liverpool->regs.color_buffers[1].Address()));
+     runtime.ResolveImage(&mrt0_image, &mrt1_image, mrt0_desc.view_info.range,
+                          mrt1_desc.view_info.range);
++    texture_cache.MarkGpuWrite(mrt1_id);
+     ScopeMarkerEnd();
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_runtime.cpp b/src/video_core/renderer_vulkan/vk_runtime.cpp
+index 3940e0a..7fcaaa5 100644
+--- a/src/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/src/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -448,6 +448,50 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
+     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
+ }
+ 
++void Runtime::CopyAlias(VideoCore::Image* src, VideoCore::Image* dst, VideoCore::Extent3D extent) {
++    // The copy can leave part of dst untouched, so its current contents are kept.
++    SetBackingSamples(dst, dst->info.num_samples);
++    SetBackingSamples(src, src->info.num_samples);
++    scheduler.EndRendering();
++
++    // src may already be bound for this draw with its layout written to a descriptor.
++    const bool restore_state = src->binding.is_bound && src->backing->subresource_states.empty() &&
++                               src->backing->state.layout != vk::ImageLayout::eUndefined;
++    const auto bound_state = src->backing->state;
++
++    bool needs_flush =
++        Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
++                vk::AccessFlagBits2::eTransferRead);
++    needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal,
++                           vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
++    if (needs_flush) {
++        FlushBarriers();
++    }
++
++    const vk::ImageSubresourceLayers subresource{
++        .aspectMask = vk::ImageAspectFlagBits::eColor,
++        .mipLevel = 0,
++        .baseArrayLayer = 0,
++        .layerCount = std::min(src->info.resources.layers, dst->info.resources.layers),
++    };
++    const vk::ImageCopy region{
++        .srcSubresource = subresource,
++        .srcOffset = {0, 0, 0},
++        .dstSubresource = subresource,
++        .dstOffset = {0, 0, 0},
++        .extent = {extent.width, extent.height, extent.depth},
++    };
++    scheduler.CommandBuffer().copyImage(src->GetImage(), vk::ImageLayout::eTransferSrcOptimal,
++                                        dst->GetImage(), vk::ImageLayout::eTransferDstOptimal,
++                                        region);
++    dst->flags |= VideoCore::ImageFlagBits::GpuModified;
++
++    if (restore_state &&
++        Transit(src, bound_state.layout, bound_state.pl_stage, bound_state.access_mask)) {
++        FlushBarriers();
++    }
++}
++
+ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
+     if (src->info.num_samples == 1 && dst->info.num_samples == 1) {
+         if ((instance.IsMaintenance8Supported() ||
+diff --git a/src/video_core/renderer_vulkan/vk_runtime.h b/src/video_core/renderer_vulkan/vk_runtime.h
+index 7dffced..edf6733 100644
+--- a/src/video_core/renderer_vulkan/vk_runtime.h
++++ b/src/video_core/renderer_vulkan/vk_runtime.h
+@@ -55,6 +55,9 @@ public:
+                              const VideoCore::Buffer* buffer, u64 offset);
+     void CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32 slice);
+ 
++    /// Copies the shared part of two images that describe the same guest memory.
++    void CopyAlias(VideoCore::Image* src, VideoCore::Image* dst, VideoCore::Extent3D extent);
++
+     void CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst);
+ 
+     void CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
+diff --git a/src/video_core/texture_cache/image.h b/src/video_core/texture_cache/image.h
+index 9c3071a..fc7385d 100644
+--- a/src/video_core/texture_cache/image.h
++++ b/src/video_core/texture_cache/image.h
+@@ -170,6 +170,10 @@ public:
+     BackingImage* backing{};
+     u64* memory_usage_counter{};
+     u64 image_uid{};
++    // PS4 Runtime research, 27 December 2026: images that share guest memory. Only the
++    // GPU command thread uses these.
++    u64 alias_generation{}; ///< Orders the last GPU write whose result this image holds
++    bool is_aliased{};      ///< Another image with this address can exchange contents with it
+     u64 lru_id{};
+     u64 tick_accessed_last{};
+     u64 cpu_hash{};
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index e36c4f2..f3e8157 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -18,6 +18,7 @@
+ #include "video_core/renderer_vulkan/vk_runtime.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+ #include "video_core/texture_cache/host_compatibility.h"
++#include "video_core/texture_cache/image_aliasing.h"
+ #include "video_core/texture_cache/texture_cache.h"
+ #include "video_core/texture_cache/tile_manager.h"
+ 
+@@ -26,6 +27,13 @@ namespace VideoCore {
+ static constexpr u32 MAX_IMAGES = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_IMAGE_VIEWS = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_SAMPLERS = std::numeric_limits<u16>::max();
++static constexpr u32 MAX_ALIAS_REPORTS = 32;
++
++[[nodiscard]] static std::optional<Extent3D> AliasCopyExtent(const ImageInfo& src,
++                                                             const ImageInfo& dst) {
++    return Aliasing::GetAliasCopyExtent(
++        src, dst, IsVulkanFormatCompatible(src.pixel_format, dst.pixel_format));
++}
+ 
+ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
+                            Vulkan::Runtime& runtime_, AmdGpu::Liverpool* liverpool_,
+@@ -73,12 +81,58 @@ TextureCache::~TextureCache() = default;
+ 
+ void TextureCache::ProcessDownloadImages() {
+     std::unique_lock lk{download_images_mutex};
++    // Images can share guest memory, so the newest contents have to be written last.
++    SmallVector<ImageId, 8> image_ids;
+     for (const ImageId image_id : download_images) {
++        image_ids.push_back(image_id);
++    }
++    std::ranges::sort(image_ids, {},
++                      [this](ImageId id) { return slot_images[id].alias_generation; });
++    for (const ImageId image_id : image_ids) {
+         DownloadImageMemory(image_id, DownloadMemoryFlags::Sync);
+     }
+     download_images.clear();
+ }
+ 
++void TextureCache::SynchronizeAliases(ImageId image_id) {
++    struct Source {
++        u64 generation;
++        ImageId id;
++        Extent3D extent;
++        bool covers_all;
++    };
++    Image& dst = slot_images[image_id];
++    SmallVector<Source, 4> sources;
++    ForEachImageWithAddress(dst.info.guest_address, [&](ImageId src_id, Image& src) {
++        // Contents replaced through guest memory are not newer than what RefreshImage loaded.
++        constexpr auto replaced = ImageFlagBits::CpuDirty | ImageFlagBits::GpuDirty;
++        if (src_id == image_id || src.alias_generation <= dst.alias_generation ||
++            False(src.flags & ImageFlagBits::GpuModified) || True(src.flags & replaced)) {
++            return;
++        }
++        if (const auto extent = AliasCopyExtent(src.info, dst.info)) {
++            sources.push_back({src.alias_generation, src_id, *extent, *extent == dst.info.size});
++        }
++    });
++    if (sources.empty()) {
++        return;
++    }
++    const std::span<Source> ordered{sources.data(), static_cast<size_t>(sources.size())};
++    for (const Source& source : ordered.subspan(Aliasing::PlanAliasCopies(ordered))) {
++        Image& src = slot_images[source.id];
++        if (alias_reports < MAX_ALIAS_REPORTS) {
++            ++alias_reports;
++            LOG_INFO(Render_Vulkan, "Alias copy {}: address={:#x}, {} {}x{} -> {} {}x{}, pitch={}",
++                     alias_reports, dst.info.guest_address, vk::to_string(src.info.pixel_format),
++                     src.info.size.width, src.info.size.height,
++                     vk::to_string(dst.info.pixel_format), dst.info.size.width,
++                     dst.info.size.height, dst.info.pitch);
++        }
++        runtime.CopyAlias(&src, &dst, source.extent);
++        dst.alias_generation = source.generation;
++    }
++}
++
+ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags flags) {
+     Image& image = slot_images[image_id];
+     if (False(image.flags & ImageFlagBits::GpuModified)) {
+@@ -293,6 +347,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
+         // When creating a depth buffer through overlap resolution don't clear it on first use.
+         new_image.info.meta_info.htile_clear_mask = 0;
+         runtime.CopyColorAndDepth(&cache_image, &new_image);
++        new_image.alias_generation = cache_image.alias_generation;
+ 
+         // Free the cache image.
+         FreeImage(cache_image_id);
+@@ -552,6 +607,7 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
+     TrackImage(new_image_id);
+     new_image.flags &= ~ImageFlagBits::Dirty;
+     new_image.flags |= src_image.flags & ImageFlagBits::GpuModified;
++    new_image.alias_generation = src_image.alias_generation;
+     FreeImage(image_id);
+ 
+     return new_image_id;
+@@ -683,6 +739,9 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc) {
+         }
+     }
+     UpdateImage(image_id);
++    if (desc.type == BindingType::Storage) {
++        MarkGpuWrite(image_id);
++    }
+     return image.FindView(desc.view_info);
+ }
+ 
+@@ -720,6 +779,7 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
+     }
+     image.usage.render_target = 1u;
+     UpdateImage(image_id);
++    MarkGpuWrite(image_id);
+ 
+     // Register meta data for this color buffer
+     const VAddr cmask_addr = desc.info.meta_info.cmask_addr;
+@@ -910,6 +970,12 @@ void TextureCache::RegisterImage(ImageId image_id) {
+     image_lru_cache.Insert(image, gc_tick);
+     const auto& info = image.info;
+     ASSERT_MSG((info.guest_address & 0xff) == 0, "Trying to register an unaligned image");
++    ForEachImageWithAddress(info.guest_address, [&](ImageId, Image& other) {
++        if (AliasCopyExtent(info, other.info) || AliasCopyExtent(other.info, info)) {
++            image.is_aliased = true;
++            other.is_aliased = true;
++        }
++    });
+     ForEachPage(info.guest_address, info.guest_size, [this, image_id, info](u64 page) {
+         page_table[page].entries.emplace_back(BucketEntry{
+             .key = u32(info.guest_address >> 8),
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index 420f472..3af99f4 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -156,6 +156,14 @@ public:
+         TouchImage(image);
+         TrackImage(image_id);
+         RefreshImage(image);
++        if (image.is_aliased) {
++            SynchronizeAliases(image_id);
++        }
++    }
++
++    /// Records that the GPU is about to replace contents of this image.
++    void MarkGpuWrite(ImageId image_id) {
++        slot_images[image_id].alias_generation = ++alias_generation;
+     }
+ 
+     /// Resolves overlap between existing cache image and pending merged image
+@@ -372,6 +380,9 @@ private:
+ 
+     void MarkAsMaybeDirty(ImageId image_id, Image& image);
+ 
++    /// Copies newer GPU contents from other images that share this image's guest memory.
++    void SynchronizeAliases(ImageId image_id);
++
+     void RegisterMeta(VAddr address, MetaDataInfo info);
+     void UnregisterMeta(VAddr address, u64 owner_uid);
+ 
+@@ -418,6 +429,8 @@ private:
+     u64 pressure_gc_samplers = 0;
+     u64 critical_gc_samplers = 0;
+     u64 gc_tick = 0;
++    u64 alias_generation = 0;
++    u32 alias_reports = 0;
+     Common::LRUCache<Image> image_lru_cache;
+     Common::LRUCache<Sampler> sampler_lru_cache;
+     const bool readback_linear_images;

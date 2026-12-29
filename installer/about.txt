@@ -1,0 +1,21 @@
+ps4-runtime
+
+A test build for the owner's own computer. Do not share it: the check of the
+licences of everything inside is not finished.
+
+What is inside
+  tools    The app (GPL-2.0-or-later, see LICENSE.txt)
+  engine   shadPS4 (GPL-2.0-or-later) with this project's changes, some of them
+           adapted from cuesta4's shadPS4 fork. Source: the ps4-runtime project,
+           research\shadps4 and config\image-aliasing.json. shadPS4 itself uses
+           other libraries with licences of their own.
+  framegen Frame generation, this project's own code (GPL-2.0-or-later, source
+           in framegen). Built with Zig, so it holds parts of LLVM's libc++
+           (Apache-2.0 with LLVM exceptions) and of mingw-w64.
+  python   Python from python.org, unchanged except for its search path
+           (see python\LICENSE.txt)
+
+There are no games, console firmware or keys inside. Use your own game dumps.
+
+Your games, saves and settings are not in this folder. Removing the app leaves
+them where they are.

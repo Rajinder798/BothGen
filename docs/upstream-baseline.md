@@ -16,7 +16,9 @@ The pinned [Windows guide](https://github.com/shadps4-emu/shadPS4/blob/e6c79a5fe
 states that MinGW is broken. Our working LLVM-MinGW toolchain is therefore not
 used to build shadPS4. Use Windows x86-64 with Visual Studio C++/Windows SDK,
 clang-cl, Ninja, CMake and Python 3.12+. The CI job uses
-`windows-2025-vs2026`, matching the pinned upstream Windows runner choice.
+`windows-2022`, with Clang 20 and Visual Studio 2022. Until December 2026 it used
+`windows-2025-vs2026`, the pinned upstream choice. That image then got Microsoft
+C++ headers (MSVC 14.52) that need Clang 22, while it still had Clang 20.
 
 From an x64 Visual Studio developer shell:
 

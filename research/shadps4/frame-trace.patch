@@ -1,0 +1,318 @@
+diff --git a/src/video_core/renderdoc.cpp b/src/video_core/renderdoc.cpp
+index 0fe7e9f..3672363 100644
+--- a/src/video_core/renderdoc.cpp
++++ b/src/video_core/renderdoc.cpp
+@@ -4,6 +4,7 @@
+ #include "common/assert.h"
+ #include "common/logging/formatter.h"
+ #include "core/emulator_settings.h"
++#include "video_core/frame_trace.h"
+ #include "video_core/renderdoc.h"
+ 
+ #include <atomic>
+@@ -136,6 +137,7 @@ bool IsRenderDocLoaded() {
+ void RequestScreenshot(const ScreenshotRequest request) {
+     switch (request) {
+     case ScreenshotRequest::GameOnly:
++        VideoCore::frame_trace.Request();
+         screenshot_game_only_count.fetch_add(1, std::memory_order_relaxed);
+         break;
+     case ScreenshotRequest::WithOverlays:
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 639ff5e..0bb97f7 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1,7 +1,10 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <fstream>
++
+ #include "common/debug.h"
++#include "common/path_util.h"
+ #include "core/debug_state.h"
+ #include "core/emulator_settings.h"
+ #include "core/memory.h"
+@@ -10,6 +13,7 @@
+ #include "video_core/amdgpu/liverpool.h"
+ #include "video_core/buffer_cache/buffer.h"
+ #include "video_core/buffer_cache/buffer_cache.h"
++#include "video_core/frame_trace.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+@@ -177,6 +181,10 @@ void Rasterizer::EliminateFastClear() {
+ 
+     ScopeMarkerBegin(fmt::format("EliminateFastClear:MRT={:#x}:M={:#x}", col_buf.Address(),
+                                  col_buf.CmaskAddress()));
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        VideoCore::frame_trace.Line(fmt::format("clear {:#x} {}x{}", col_buf.Address(),
++                                                image.info.size.width, image.info.size.height));
++    }
+     runtime.ClearImage(&image, desc.view_info.range, clear_value);
+     ScopeMarkerEnd();
+ }
+@@ -193,6 +201,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
+     const auto& regs = liverpool->regs;
+     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline();
+     if (!pipeline) {
++        VideoCore::frame_trace.Line("draw skipped: no pipeline");
+         return;
+     }
+ 
+@@ -213,6 +222,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
+ 
+     pipeline->BindResources(set_writes, push_data);
+     UpdateDynamicState(pipeline, is_indexed);
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        TraceDraw(pipeline, state);
++    }
+     scheduler.BeginRendering(state);
+ 
+     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+@@ -286,6 +298,9 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
+ 
+     pipeline->BindResources(set_writes, push_data);
+     UpdateDynamicState(pipeline, is_indexed);
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        TraceDraw(pipeline, state);
++    }
+     scheduler.BeginRendering(state);
+ 
+     const auto cmdbuf = scheduler.CommandBuffer();
+@@ -340,6 +355,13 @@ void Rasterizer::DispatchDirect() {
+         runtime.FlushBarriers();
+     }
+ 
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        TraceTextures(pipeline);
++        VideoCore::frame_trace.Line(fmt::format("dispatch {}x{}x{} cs={:#x}{}", cs_program.dim_x,
++                                                cs_program.dim_y, cs_program.dim_z, cs.pgm_hash,
++                                                trace_textures));
++    }
++
+     scheduler.EndRendering();
+     pipeline->BindResources(set_writes, push_data);
+ 
+@@ -397,6 +419,7 @@ void Rasterizer::Finish() {
+ }
+ 
+ void Rasterizer::OnSubmit() {
++    FinishFrameTrace();
+     buffer_cache.TickFrame();
+     texture_cache.ProcessDownloadImages();
+     texture_cache.RunGarbageCollector();
+@@ -407,6 +430,137 @@ void Rasterizer::OnFence() {
+     texture_cache.ProcessDownloadImages();
+ }
+ 
++// PS4 Runtime research, 28 December 2026: a frame written down as text, to find drawing errors
++// that no error message points to. Sizes the game asked for are followed by the size of the image
++// the texture cache gave it when the two differ.
++void Rasterizer::TraceTextures(const Pipeline* pipeline) {
++    trace_textures.clear();
++    for (const auto* stage : pipeline->GetStages()) {
++        if (!stage) {
++            continue;
++        }
++        for (const auto& image_desc : stage->images) {
++            const auto sharp = image_desc.GetSharp(*stage);
++            if (sharp.Address() == 0 || sharp.GetDataFmt() == AmdGpu::DataFormat::FormatInvalid ||
++                !memory->IsValidGpuMapping(sharp.Address(), 0)) {
++                trace_textures += " | tex none";
++                continue;
++            }
++            VideoCore::TextureCache::ImageDesc desc{sharp, image_desc};
++            const auto& image = texture_cache.GetImage(texture_cache.FindImage(desc));
++            fmt::format_to(std::back_inserter(trace_textures), " | {} {:#x} {} {}x{} s{}",
++                           image_desc.is_written ? "store" : "tex", desc.info.guest_address,
++                           vk::to_string(desc.info.pixel_format), desc.info.size.width,
++                           desc.info.size.height, desc.info.num_samples);
++            if (image.info.guest_address != desc.info.guest_address ||
++                image.info.size != desc.info.size ||
++                image.info.num_samples != desc.info.num_samples) {
++                fmt::format_to(std::back_inserter(trace_textures), " (is {:#x} {} {}x{} s{})",
++                               image.info.guest_address, vk::to_string(image.info.pixel_format),
++                               image.info.size.width, image.info.size.height,
++                               image.info.num_samples);
++            }
++        }
++    }
++}
++
++void Rasterizer::TraceDraw(const GraphicsPipeline* pipeline, const RenderState& state) {
++    const auto& regs = liverpool->regs;
++    const auto& key = pipeline->GetGraphicsKey();
++    auto line = fmt::format("draw {} n={} area {}x{}", trace_count++, regs.num_indices, state.width,
++                            state.height);
++    const auto out = std::back_inserter(line);
++    for (const auto* stage : pipeline->GetStages()) {
++        if (stage) {
++            fmt::format_to(out, " {:#x}", stage->pgm_hash);
++        }
++    }
++    const auto add_target = [&](std::string_view name, const ImageBinding& target, u32 samples) {
++        const auto& image = texture_cache.GetImage(target.image_id);
++        const auto& info = target.desc.info;
++        fmt::format_to(out, " | {} {:#x} {} {}x{} s{}/{} layer {} mip {}", name, info.guest_address,
++                       vk::to_string(info.pixel_format), info.size.width, info.size.height,
++                       info.num_samples, samples, target.desc.view_info.range.base.layer,
++                       target.desc.view_info.range.base.level);
++        if (image.info.guest_address != info.guest_address || image.info.size != info.size) {
++            fmt::format_to(out, " (is {:#x} {}x{})", image.info.guest_address,
++                           image.info.size.width, image.info.size.height);
++        }
++    };
++    for (u32 cb = 0; cb < state.num_color_attachments; ++cb) {
++        if (!cb_descs[cb].image_id) {
++            continue;
++        }
++        add_target(fmt::format("cb{}", cb), cb_descs[cb], key.color_samples[cb]);
++        const auto& blend = regs.blend_control[cb];
++        fmt::format_to(out, " mask {:#x} clear {}", regs.color_target_mask.GetMask(cb),
++                       state.color_attachments[cb].is_clear);
++        if (blend.enable) {
++            fmt::format_to(out, " blend {} {} {}", u32(blend.color_src_factor),
++                           u32(blend.color_func), u32(blend.color_dst_factor));
++        }
++    }
++    if (db_desc.image_id) {
++        add_target("db", db_desc, key.depth_samples);
++        const auto& depth = regs.depth_control;
++        const auto& attachment = state.depth_stencil_attachment;
++        fmt::format_to(out, " clear {}/{}", attachment.depth_clear, attachment.stencil_clear);
++        if (depth.depth_enable) {
++            fmt::format_to(out, " z func {} write {}", u32(depth.depth_func),
++                           u32(depth.depth_write_enable));
++        }
++        if (depth.depth_bounds_enable) {
++            fmt::format_to(out, " bounds {}..{}", regs.depth_bounds_min, regs.depth_bounds_max);
++        }
++        if (depth.stencil_enable) {
++            fmt::format_to(out,
++                           " stencil func {}/{} ref {:#x}/{:#x} mask {:#x} write {:#x} ops {}{}{}",
++                           u32(depth.stencil_ref_func), u32(depth.stencil_bf_func),
++                           u32(regs.stencil_ref_front.stencil_test_val),
++                           u32(regs.stencil_ref_back.stencil_test_val),
++                           u32(regs.stencil_ref_front.stencil_mask),
++                           u32(regs.stencil_ref_front.stencil_write_mask),
++                           u32(regs.stencil_control.stencil_fail_front),
++                           u32(regs.stencil_control.stencil_zpass_front),
++                           u32(regs.stencil_control.stencil_zfail_front));
++        }
++    }
++    const auto& viewport = regs.viewports[0];
++    const auto& scissor = regs.viewport_scissors[0];
++    fmt::format_to(out,
++                   " | view {} {} {} {} clip {} window {},{} | screen {},{}-{},{} win {},{}-{},{} "
++                   "generic {},{}-{},{} vp {} {},{}-{},{}",
++                   viewport.xoffset, viewport.xscale, viewport.yoffset, viewport.yscale,
++                   !regs.IsClipDisabled(), s32(regs.window_offset.window_x_offset),
++                   s32(regs.window_offset.window_y_offset), s32(regs.screen_scissor.top_left_x),
++                   s32(regs.screen_scissor.top_left_y), s32(regs.screen_scissor.bottom_right_x),
++                   s32(regs.screen_scissor.bottom_right_y), s32(regs.window_scissor.top_left_x),
++                   s32(regs.window_scissor.top_left_y), s32(regs.window_scissor.bottom_right_x),
++                   s32(regs.window_scissor.bottom_right_y), s32(regs.generic_scissor.top_left_x),
++                   s32(regs.generic_scissor.top_left_y), s32(regs.generic_scissor.bottom_right_x),
++                   s32(regs.generic_scissor.bottom_right_y),
++                   u32(regs.mode_control.vport_scissor_enable), s32(scissor.top_left_x),
++                   s32(scissor.top_left_y), s32(scissor.bottom_right_x),
++                   s32(scissor.bottom_right_y));
++    TraceTextures(pipeline);
++    line += trace_textures;
++    VideoCore::frame_trace.Line(line);
++}
++
++void Rasterizer::FinishFrameTrace() {
++    const std::string text = VideoCore::frame_trace.EndFrame();
++    trace_count = 0;
++    if (text.empty()) {
++        return;
++    }
++    static u32 number = 0;
++    const auto path = Common::FS::GetUserPath(Common::FS::PathType::LogDir) /
++                      fmt::format("frame_{}.txt", number++);
++    std::ofstream file{path, std::ios::binary};
++    file << text;
++    LOG_INFO(Render_Vulkan, "Recorded how a frame is drawn: {}", path.string());
++}
++
+ bool Rasterizer::BindResources(const Pipeline* pipeline) {
+     if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
+         IsComputeImageClear(pipeline)) {
+@@ -1170,6 +1324,13 @@ void Rasterizer::Resolve() {
+     ScopeMarkerBegin(fmt::format("Resolve:MRT0={:#x}:MRT1={:#x}",
+                                  liverpool->regs.color_buffers[0].Address(),
+                                  liverpool->regs.color_buffers[1].Address()));
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        VideoCore::frame_trace.Line(
++            fmt::format("resolve {:#x} {}x{} s{} -> {:#x} {}x{}", mrt0_image.info.guest_address,
++                        mrt0_image.info.size.width, mrt0_image.info.size.height,
++                        mrt0_image.backing->num_samples, mrt1_image.info.guest_address,
++                        mrt1_image.info.size.width, mrt1_image.info.size.height));
++    }
+     runtime.ResolveImage(&mrt0_image, &mrt1_image, mrt0_desc.view_info.range,
+                          mrt1_desc.view_info.range);
+     texture_cache.MarkGpuWrite(mrt1_id);
+@@ -1201,6 +1362,13 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
+         regs.depth_buffer.StencilAddress(), regs.depth_buffer.DepthWriteAddress(),
+         regs.depth_buffer.StencilWriteAddress()));
+ 
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        VideoCore::frame_trace.Line(fmt::format(
++            "copy depth {:#x} {}x{} s{} -> {:#x} {}x{} s{}", read_image.info.guest_address,
++            read_image.info.size.width, read_image.info.size.height, read_image.info.num_samples,
++            write_image.info.guest_address, write_image.info.size.width,
++            write_image.info.size.height, write_image.info.num_samples));
++    }
+     runtime.CopyDepthStencil(&read_image, &write_image, sub_range);
+ 
+     ScopeMarkerEnd();
+@@ -1209,6 +1377,10 @@ void Rasterizer::DepthStencilCopy(bool is_depth, bool is_stencil) {
+ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds) {
+     ASSERT_MSG(address % 4 == 0 && num_bytes % 4 == 0,
+                "FillBuffer address and size must be a multiple of 4 bytes");
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        VideoCore::frame_trace.Line(
++            fmt::format("fill {:#x} {} bytes with {:#x}", address, num_bytes, value));
++    }
+     if (!is_gds) {
+         texture_cache.ClearMeta(address);
+         if (!buffer_cache.IsRegionGpuModified(address, num_bytes)) {
+@@ -1228,6 +1400,10 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
+ }
+ 
+ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
++    if (VideoCore::frame_trace.Active()) [[unlikely]] {
++        VideoCore::frame_trace.Line(
++            fmt::format("copy {:#x} -> {:#x} {} bytes", src, dst, num_bytes));
++    }
+     if (!dst_gds && !buffer_cache.IsRegionGpuModified(dst, num_bytes)) {
+         if (!src_gds && !buffer_cache.IsRegionGpuModified(src, num_bytes) &&
+             !texture_cache.FindImageFromRange(src, num_bytes)) {
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
+index e01715c..0f269a7 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -118,6 +118,11 @@ private:
+ 
+     bool FilterDraw();
+ 
++    /// Describes the current draw or dispatch for the recorded frame. Only call while recording.
++    void TraceTextures(const Pipeline* pipeline);
++    void TraceDraw(const GraphicsPipeline* pipeline, const RenderState& state);
++    void FinishFrameTrace();
++
+     void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
+                      Shader::PushData& push_data);
+     void BindTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding);
+@@ -173,6 +178,9 @@ private:
+     Pipeline::DescriptorWrites set_writes;
+     Shader::PushData push_data;
+ 
++    std::string trace_textures;
++    u32 trace_count{};
++
+     bool attachment_feedback_loop{};
+     bool needs_barrier{};
+ };

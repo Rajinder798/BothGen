@@ -1,0 +1,183 @@
+diff --git a/src/core/libraries/videoout/driver.cpp b/src/core/libraries/videoout/driver.cpp
+index 9ff165a..64593d3 100644
+--- a/src/core/libraries/videoout/driver.cpp
++++ b/src/core/libraries/videoout/driver.cpp
+@@ -16,6 +16,7 @@
+ #include "core/libraries/videoout/videoout_error.h"
+ #include "imgui/renderer/imgui_core.h"
+ #include "video_core/amdgpu/liverpool.h"
++#include "video_core/graphics_thread_time.h"
+ #include "video_core/renderer_vulkan/vk_presenter.h"
+ 
+ extern std::unique_ptr<Vulkan::Presenter> presenter;
+@@ -363,6 +364,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+     // PS4 Runtime research, 28 December 2026: put the frame rate the player sees in the log.
+     using Clock = std::chrono::steady_clock;
+     FrameStats frame_stats;
++    VideoCore::GraphicsThread::Shares graphics_thread;
+     const auto first_present = Clock::now();
+     std::optional<Clock::time_point> last_flip;
+     const auto record_frame = [&] {
+@@ -383,6 +385,11 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+                      "{} frames in {:.1f} s, at {} s",
+                      stats->average_fps, stats->low_fps, stats->longest_ms, stats->slow_frames,
+                      stats->frames, stats->seconds, at.count());
++            const auto share = graphics_thread.Take(stats->seconds * 1000.0);
++            LOG_INFO(Lib_VideoOut,
++                     "Graphics thread: {:.0f}% busy, waited {:.0f}% for the game, {:.0f}% for the "
++                     "graphics card, {:.0f}% for the display, at {} s",
++                     share.busy, share.game, share.gpu, share.display, at.count());
+         }
+     };
+ 
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 284a444..74fd483 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <utility>
+ #include <boost/preprocessor/stringize.hpp>
+ 
+ #include "common/assert.h"
+@@ -15,6 +16,7 @@
+ #include "core/platform.h"
+ #include "video_core/amdgpu/liverpool.h"
+ #include "video_core/amdgpu/pm4_cmds.h"
++#include "video_core/graphics_thread_time.h"
+ #include "video_core/renderdoc.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ 
+@@ -92,12 +94,14 @@ void Liverpool::ProcessCommands() {
+ void Liverpool::Process(std::stop_token stoken) {
+     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+     gpu_id = std::this_thread::get_id();
++    VideoCore::GraphicsThread::is_current = true;
+ #ifdef __linux__
+     gpu_tid = gettid();
+ #endif
+ 
+     while (!stoken.stop_requested()) {
+         {
++            VideoCore::GraphicsThread::WaitScope wait{VideoCore::GraphicsThread::WaitFor::Game};
+             std::unique_lock lk{submit_mutex};
+             Common::CondvarWait(submit_cv, lk, stoken,
+                                 [this] { return num_commands || num_submits || submit_done; });
+@@ -412,7 +416,11 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 break;
+             }
+             case PM4ItOpcode::SetPredication: {
+-                LOG_WARNING(Render, "Unimplemented IT_SET_PREDICATION");
++                // PS4 Runtime research, 28 December 2026: once is enough. Some games send this over
++                // a thousand times a frame, and even a filtered duplicate has to be formatted.
++                if (static bool reported = false; !std::exchange(reported, true)) {
++                    LOG_WARNING(Render, "Unimplemented IT_SET_PREDICATION");
++                }
+                 break;
+             }
+             case PM4ItOpcode::IndexType: {
+@@ -809,6 +817,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
+                 if (vo_port->IsVoLabel(wait_addr) &&
+                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
++                    VideoCore::GraphicsThread::WaitScope wait{
++                        VideoCore::GraphicsThread::WaitFor::Display};
+                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
+                     break;
+                 }
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index daec351..9b65d81 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -18,6 +18,7 @@
+ #include "imgui/shadnet_notifications_layer.h"
+ #include "sdl_window.h"
+ #include "video_core/buffer_cache/buffer.h"
++#include "video_core/graphics_thread_time.h"
+ #include "video_core/renderdoc.h"
+ #include "video_core/renderer_vulkan/vk_platform.h"
+ #include "video_core/renderer_vulkan/vk_presenter.h"
+@@ -1088,6 +1089,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
+ }
+ 
+ Frame* Presenter::GetRenderFrame() {
++    VideoCore::GraphicsThread::WaitScope present_wait{VideoCore::GraphicsThread::WaitFor::Display};
+     // Wait for free presentation frames
+     Frame* frame;
+     {
+diff --git a/src/video_core/renderer_vulkan/vk_semaphore.cpp b/src/video_core/renderer_vulkan/vk_semaphore.cpp
+index 5b877d5..185c2a2 100644
+--- a/src/video_core/renderer_vulkan/vk_semaphore.cpp
++++ b/src/video_core/renderer_vulkan/vk_semaphore.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <limits>
++#include "video_core/graphics_thread_time.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_semaphore.h"
+ 
+@@ -62,6 +63,7 @@ void Semaphore::Wait(u64 tick) {
+         .pValues = &tick,
+     };
+ 
++    VideoCore::GraphicsThread::WaitScope wait{VideoCore::GraphicsThread::WaitFor::Gpu};
+     while (instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT) != vk::Result::eSuccess) {
+     }
+     Refresh();
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index f3e8157..f912748 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -120,13 +120,18 @@ void TextureCache::SynchronizeAliases(ImageId image_id) {
+     const std::span<Source> ordered{sources.data(), static_cast<size_t>(sources.size())};
+     for (const Source& source : ordered.subspan(Aliasing::PlanAliasCopies(ordered))) {
+         Image& src = slot_images[source.id];
+-        if (alias_reports < MAX_ALIAS_REPORTS) {
+-            ++alias_reports;
++        // Every kind of copy once, so the log shows what a scene uses.
++        if (alias_reports.size() < MAX_ALIAS_REPORTS &&
++            alias_reports
++                .insert({static_cast<u32>(src.info.pixel_format), src.info.size.width,
++                         src.info.size.height, static_cast<u32>(dst.info.pixel_format),
++                         dst.info.size.width, dst.info.size.height})
++                .second) {
+             LOG_INFO(Render_Vulkan, "Alias copy {}: address={:#x}, {} {}x{} -> {} {}x{}, pitch={}",
+-                     alias_reports, dst.info.guest_address, vk::to_string(src.info.pixel_format),
+-                     src.info.size.width, src.info.size.height,
+-                     vk::to_string(dst.info.pixel_format), dst.info.size.width,
+-                     dst.info.size.height, dst.info.pitch);
++                     alias_reports.size(), dst.info.guest_address,
++                     vk::to_string(src.info.pixel_format), src.info.size.width,
++                     src.info.size.height, vk::to_string(dst.info.pixel_format),
++                     dst.info.size.width, dst.info.size.height, dst.info.pitch);
+         }
+         runtime.CopyAlias(&src, &dst, source.extent);
+         dst.alias_generation = source.generation;
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index 3af99f4..c20e7c5 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -3,8 +3,10 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <mutex>
+ #include <optional>
++#include <set>
+ #include <thread>
+ #include <unordered_set>
+ #include <absl/container/flat_hash_map.h>
+@@ -430,7 +432,8 @@ private:
+     u64 critical_gc_samplers = 0;
+     u64 gc_tick = 0;
+     u64 alias_generation = 0;
+-    u32 alias_reports = 0;
++    /// Pairs already logged: source and destination format and size.
++    std::set<std::array<u32, 6>> alias_reports;
+     Common::LRUCache<Image> image_lru_cache;
+     Common::LRUCache<Sampler> sampler_lru_cache;
+     const bool readback_linear_images;

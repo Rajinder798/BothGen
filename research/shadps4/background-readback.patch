@@ -1,0 +1,165 @@
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 74fd483..04089c3 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <chrono>
+ #include <utility>
+ #include <boost/preprocessor/stringize.hpp>
+ 
+@@ -91,6 +92,9 @@ void Liverpool::ProcessCommands() {
+     }
+ }
+ 
++/// Set when a queue was resumed only to find that the label it waits for is still not written.
++static bool only_polled = false;
++
+ void Liverpool::Process(std::stop_token stoken) {
+     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+     gpu_id = std::this_thread::get_id();
+@@ -129,7 +133,17 @@ void Liverpool::Process(std::stop_token stoken) {
+                 }
+                 task = queue.submits.front();
+             }
++            only_polled = false;
++            const auto resumed_at = std::chrono::steady_clock::now();
+             task.resume();
++            if (only_polled) {
++                // The queue did nothing but test a label the game has yet to write.
++                using namespace VideoCore::GraphicsThread;
++                waited_ns[static_cast<size_t>(WaitFor::Game)] +=
++                    std::chrono::duration_cast<std::chrono::nanoseconds>(
++                        std::chrono::steady_clock::now() - resumed_at)
++                        .count();
++            }
+ 
+             if (task.done()) {
+                 task.destroy();
+@@ -822,7 +836,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
+                     break;
+                 }
+-                while (!wait_reg_mem->Test(regs.reg_array)) {
++                for (bool polled = false; !wait_reg_mem->Test(regs.reg_array); polled = true) {
++                    only_polled = polled;
+                     YIELD_GFX();
+                 }
+                 break;
+@@ -1131,7 +1146,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+         case PM4ItOpcode::WaitRegMem: {
+             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+-            while (!wait_reg_mem->Test(regs.reg_array)) {
++            for (bool polled = false; !wait_reg_mem->Test(regs.reg_array); polled = true) {
++                only_polled = polled;
+                 YIELD_ASC(vqid);
+             }
+             break;
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index f912748..c48ccaf 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -27,7 +27,7 @@ namespace VideoCore {
+ static constexpr u32 MAX_IMAGES = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_IMAGE_VIEWS = std::numeric_limits<u16>::max();
+ static constexpr u32 MAX_SAMPLERS = std::numeric_limits<u16>::max();
+-static constexpr u32 MAX_ALIAS_REPORTS = 32;
++static constexpr u32 MAX_ALIAS_REPORTS = 64;
+ 
+ [[nodiscard]] static std::optional<Extent3D> AliasCopyExtent(const ImageInfo& src,
+                                                              const ImageInfo& dst) {
+@@ -88,8 +88,19 @@ void TextureCache::ProcessDownloadImages() {
+     }
+     std::ranges::sort(image_ids, {},
+                       [this](ImageId id) { return slot_images[id].alias_generation; });
++    // PS4 Runtime research, 28 December 2026: waiting for the graphics card here stopped the
++    // graphics thread for a third of every frame. The game now gets the contents once they are
++    // ready, about a frame later. cuesta4's shadPS4 fork also completes these in the background.
+     for (const ImageId image_id : image_ids) {
+-        DownloadImageMemory(image_id, DownloadMemoryFlags::Sync);
++        const Image& image = slot_images[image_id];
++        if (download_reports.size() < MAX_ALIAS_REPORTS &&
++            download_reports.insert({image.info.size.width, image.info.size.height}).second) {
++            LOG_INFO(Render_Vulkan, "Read back {}: address={:#x}, {} {}x{}, {} bytes",
++                     download_reports.size(), image.info.guest_address,
++                     vk::to_string(image.info.pixel_format), image.info.size.width,
++                     image.info.size.height, image.info.guest_size);
++        }
++        DownloadImageMemory(image_id, DownloadMemoryFlags::IfUnchanged);
+     }
+     download_images.clear();
+ }
+@@ -112,6 +123,18 @@ void TextureCache::SynchronizeAliases(ImageId image_id) {
+         }
+         if (const auto extent = AliasCopyExtent(src.info, dst.info)) {
+             sources.push_back({src.alias_generation, src_id, *extent, *extent == dst.info.size});
++        } else if (refused_reports.size() < MAX_ALIAS_REPORTS &&
++                   refused_reports
++                       .insert({static_cast<u32>(src.info.pixel_format), src.info.size.width,
++                                src.info.size.height, static_cast<u32>(dst.info.pixel_format),
++                                dst.info.size.width, dst.info.size.height})
++                       .second) {
++            LOG_INFO(Render_Vulkan,
++                     "Alias not copied {}: address={:#x}, {} {}x{} pitch={} -> {} {}x{} pitch={}",
++                     refused_reports.size(), dst.info.guest_address,
++                     vk::to_string(src.info.pixel_format), src.info.size.width,
++                     src.info.size.height, src.info.pitch, vk::to_string(dst.info.pixel_format),
++                     dst.info.size.width, dst.info.size.height, dst.info.pitch);
+         }
+     });
+     if (sources.empty()) {
+@@ -149,6 +172,7 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+     const auto is_sync = True(flags & DownloadMemoryFlags::Sync);
+     const auto is_priority = True(flags & DownloadMemoryFlags::Priority);
+     const auto discard_buffer_cache = True(flags & DownloadMemoryFlags::DiscardBufferCache);
++    const auto if_unchanged = True(flags & DownloadMemoryFlags::IfUnchanged);
+     ASSERT(!(is_sync && is_priority));
+ 
+     u32 copy_size = 0;
+@@ -185,10 +209,18 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+ 
+     tile_manager.TileImage(image, buffer_copies, download.buffer, download.offset);
+ 
+-    const auto write_data = [this, image_addr, copy_size, download, discard_buffer_cache, is_sync] {
+-        download.Invalidate();
+-        Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image_addr), download.mapped,
+-                                                  copy_size);
++    const auto write_data = [this, image_id, image_addr, copy_size, download, discard_buffer_cache,
++                             is_sync, if_unchanged] {
++        // The game may have freed or rewritten this memory while the copy was in flight.
++        const bool stale =
++            if_unchanged && (!slot_images.IsAllocated(image_id) ||
++                             slot_images[image_id].info.guest_address != image_addr ||
++                             True(slot_images[image_id].flags & ImageFlagBits::CpuDirty));
++        if (!stale) {
++            download.Invalidate();
++            Core::Memory::Instance()->TryWriteBacking(std::bit_cast<u8*>(image_addr),
++                                                      download.mapped, copy_size);
++        }
+         if (discard_buffer_cache) {
+             buffer_cache.UnmarkRegionAsGpuModified(image_addr, copy_size, true);
+         }
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index c20e7c5..1f6e8fa 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -86,6 +86,7 @@ public:
+         Sync = 1 << 0,
+         Priority = 1 << 1,
+         DiscardBufferCache = 1 << 2,
++        IfUnchanged = 1 << 3, ///< Drop the result if the game reused the memory meanwhile.
+     };
+ 
+     struct ImageDesc {
+@@ -434,6 +435,8 @@ private:
+     u64 alias_generation = 0;
+     /// Pairs already logged: source and destination format and size.
+     std::set<std::array<u32, 6>> alias_reports;
++    std::set<std::array<u32, 6>> refused_reports;
++    std::set<std::array<u32, 2>> download_reports;
+     Common::LRUCache<Image> image_lru_cache;
+     Common::LRUCache<Sampler> sampler_lru_cache;
+     const bool readback_linear_images;

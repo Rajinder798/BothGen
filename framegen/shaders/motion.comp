@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Rajinder Singh
+// SPDX-License-Identifier: GPL-2.0-or-later
+// See LICENSE in the project root for the full license text.
+#version 450
+
+// Finds how the picture moves, for blocks of 4x4 texels of one pyramid level. The new frame lies in
+// the middle, so a block at x that moves by v comes from x - v in the frame before and goes to x + v
+// in the frame after. Searching from the middle leaves no holes in the new frame.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D before;
+layout(binding = 1) uniform sampler2D after;
+layout(binding = 2) uniform sampler2D coarser; // Motion from the level above, in its texels
+layout(binding = 3, rgba16f) uniform writeonly image2D motion; // xy motion, z difference
+layout(push_constant) uniform Settings {
+    int is_coarsest;
+    int is_finest;
+};
+
+vec2 texel;
+vec2 middle;
+vec2 expected;
+
+float difference(vec2 v) {
+    float sum = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            // 16 samples between texels stand for an 8x8 window.
+            const vec2 at = middle + vec2(x, y) * 2.0 - 3.0;
+            sum += abs(textureLod(before, (at - v) * texel, 0.0).r -
+                       textureLod(after, (at + v) * texel, 0.0).r);
+        }
+    }
+    return sum / 16.0;
+}
+
+// Where several motions fit about equally well, the one closest to the surroundings wins, and
+// standing still before that.
+float cost(vec2 v) {
+    return difference(v) + 0.0012 * min(length(v - expected), 8.0) + 0.0003 * min(length(v), 8.0);
+}
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 blocks = imageSize(motion);
+    if (any(greaterThanEqual(at, blocks))) {
+        return;
+    }
+    texel = 1.0 / vec2(textureSize(before, 0));
+    middle = vec2(at) * 4.0 + 2.0;
+    expected = vec2(0.0);
+
+    vec2 best = vec2(0.0);
+    float lowest;
+    if (is_coarsest != 0) {
+        lowest = cost(best);
+        for (int y = -5; y <= 5; ++y) {
+            for (int x = -5; x <= 5; ++x) {
+                const float c = cost(vec2(x, y));
+                if (c < lowest) {
+                    lowest = c;
+                    best = vec2(x, y);
+                }
+            }
+        }
+    } else {
+        const vec2 from = (vec2(at) + 0.5) / vec2(blocks);
+        const vec2 step = 1.0 / vec2(textureSize(coarser, 0));
+        expected = textureLod(coarser, from, 0.0).xy * 2.0;
+        lowest = difference(best) * 1.5; // What has not changed at all most likely stands still
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                const vec2 v = textureLod(coarser, from + vec2(x, y) * step, 0.0).xy * 2.0;
+                const float c = cost(v);
+                if (c < lowest) {
+                    lowest = c;
+                    best = v;
+                }
+            }
+        }
+    }
+    const int rounds = is_finest != 0 ? 3 : 2;
+    float reach = 1.0;
+    for (int i = 0; i < rounds; ++i) {
+        const vec2 start = best;
+        for (int k = 0; k < 9; ++k) {
+            if (k == 4) {
+                continue;
+            }
+            const vec2 v = start + vec2(k % 3 - 1, k / 3 - 1) * reach;
+            const float c = cost(v);
+            if (c < lowest) {
+                lowest = c;
+                best = v;
+            }
+        }
+        reach *= 0.5;
+    }
+    imageStore(motion, at, vec4(best, difference(best), 0.0));
+}
