@@ -1,8 +1,8 @@
 # PS5 games: a separate engine behind the same launcher
 
 Added at the owner's explicit request on 28 December 2026, ahead of the PS5 decision
-rule in the README. PS4 remains the project's own engine work. No PS5 game has been run
-through this launcher, so this is not a compatibility claim.
+rule in the [execution plan](plan.md). PS4 remains the project's own engine work. One PS5 game, Astro Bot, has
+been run up to its first level, which is still too slow to call playable; see [the runs](#checked-so-far).
 
 `tools/play_game.py` reads the game's own metadata:
 
@@ -99,7 +99,8 @@ Sixth run, standing still in Sky Garden for 8 minutes while eight engine setting
 each: none gave more than about 5%; the best was a write window of 1 MiB. The thread that turns the game's
 drawing commands into Vulkan work was busy 100% of the time with about 4,600 draws a frame. So the engine is
 now built as the fork builds its releases, for speed: with LLVM 22.1.3, link-time optimisation and the fork's
-recorded profile of Astro Bot. This build has not been made or measured on the test laptop yet.
+recorded profile of Astro Bot. This build was made on the test laptop on 29 December 2026 without an error. No game
+has been played with it yet, so its gain is not known.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

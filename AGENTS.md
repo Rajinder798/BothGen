@@ -8,18 +8,18 @@ This is a native-x86-64-execution PS4 **compatibility layer**. It cannot skip PS
 
 Treat [the product north star](docs/product-vision.md#long-term-north-star-a-windows-runtime-for-ps4-first-ps5-later) as the owner's intent: **install once on Windows, double-click a supported title to launch directly as an ordinary desktop application**, with optional persistent settings. A normal shortcut can call the installed compatibility runtime; do **not** confuse this goal with producing a self-contained game `.exe`, complete per-game source decompilation, or a traditional always-open emulator frontend.
 
-**PS4 is the current delivery track. PS5 is a future possibility only.** Do not announce implemented PS5 support, add inert PS5 options, redirect PS4 milestones into PS5 work, or reuse PS4 ABI/system/graphics components for PS5 without independent technical proof. If the owner explicitly requests PS5 research, scope it to a separate backend and evidence-based feasibility milestones using authorized test inputs; reuse shared Windows host adapters only where verified. Keep compatibility reporting, acceptance gates, and release claims distinct for each platform.
+**The owner opened a PS5 track on 28 December 2026.** It builds and starts a separate third-party engine and is recorded in [docs/ps5-engine.md](docs/ps5-engine.md); one game has run there, not yet at a playable speed. Do not announce general PS5 support, add inert PS5 options, count PS5 results toward PS4 gates, or reuse PS4 ABI/system/graphics components for PS5 without independent technical proof. Keep PS5 work in that separate backend, with measured steps and authorized test inputs; reuse shared Windows host adapters only where verified. Keep compatibility reporting, acceptance gates, and release claims distinct for each platform.
 
 ## Before each task
 
-1. Review README.md, docs/architecture.md, docs/roadmap.md, docs/development.md, docs/decisions/0001-foundation.md and docs/product-vision.md, plus the relevant current research/release decisions.
+1. Review README.md, docs/plan.md, docs/architecture.md, docs/roadmap.md, docs/development.md, docs/decisions/0001-foundation.md and docs/product-vision.md, plus the relevant current research/release decisions.
 2. Check merged, open and draft PRs, active CI runs, and the current `main` baseline. Do not duplicate unfinished work or assume a stale PR number is still open.
 3. Define the smallest relevant milestone/gate, its concrete acceptance tests, dependencies and risks before changing files.
 4. Work on a dedicated branch and submit a PR; **do not push directly to main or merge without explicit owner authorization**.
 
 ## Priorities and choosing the next task
 
-- The central product goal is **more supported PS4 software running correctly through a simple Windows launch path**, not the number of PRs, passing builds, or release paperwork alone. A verified OpenOrbis `hello_world` run in an isolated shadPS4 research engine establishes one G2 sample, not arbitrary-game support or a standalone PS4 Runtime engine.
+- The central product goal is **more supported PS4 software running correctly through a simple Windows launch path**, not the number of PRs, passing builds, or release paperwork alone. A verified OpenOrbis `hello_world` run in an isolated shadPS4 research engine establishes one G2 sample, not arbitrary-game support or a standalone BothGen engine.
 - After G2, prioritize an **independent second homebrew fixture** that exercises additional real services and yields independently checked guest output. Then advance the stable Windows launch contract, zero-prompt supported-homebrew shortcuts, validated persistent global/per-title settings, and interactive Vulkan/input/audio homebrew along the product-vision gates. The precise order must follow proven dependencies and test outcomes.
 - Keep **runtime/functionality work** and **redistribution/license compliance** as explicitly separate tracks. Continue necessary dependency, source and relinking audits, but do not let packaging-only PRs indefinitely displace verifiable execution/launch milestones. Never distribute an engine or third-party binaries until the applicable license/security requirements are satisfied; local research may continue within those boundaries.
 - When asked for the "next task," inspect evidence and propose the smallest testable step toward a missing functional capability, with a clear reason, blocked dependencies and a fallback. Do not invent a new roadmap gate or build unrequested frontends/features.
@@ -32,7 +32,7 @@ Treat [the product north star](docs/product-vision.md#long-term-north-star-a-win
 - Before saying a PR is ready to merge, inspect the final status of all relevant completed workflows and available log/evidence artifacts. Identify actual errors and **new, material warnings**; distinguish existing upstream/dependency warnings from regressions. Do not demand removal of all unrelated upstream warnings.
 - When checks are running or evidence is unavailable, report **pending/unverified**, identify exactly which validation remains and update the PR description once completed. Do not claim green CI, an independent rebuild or guest execution on the basis of a proposed workflow or local summary alone.
 - Preserve representative reproducibility data: source/patch and fixture identifiers, commands, platforms/toolchain, output/artifact paths, pass/fail results, and explicitly unresolved limitations. Never fabricate log contents, FPS, 1% lows, timing measurements or compatibility claims.
-- Use actual graphics/gameplay benchmarks only after working interactive guest software exists, and record host CPU/GPU/driver, resolution, settings, FPS/frame times and reproducibility. A title-specific game's performance is a reference, not a result for PS4 Runtime.
+- Use actual graphics/gameplay benchmarks only after working interactive guest software exists, and record host CPU/GPU/driver, resolution, settings, FPS/frame times and reproducibility. A title-specific game's performance is a reference, not a result for BothGen's own runtime.
 
 ## Settings are part of the end goal
 
