@@ -85,6 +85,8 @@ PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_T
                   "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64",
                   # In Astro Bot 700 MB of pictures the game had stopped using stayed on the card.
                   "KYTY_VRAM_GC_FIX": "1"}
+# Changes to one version of a game in memory, for the same cards. The game's files stay as they are.
+PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
 
 BASE_CONFIG = {
@@ -796,6 +798,10 @@ def graphics_memory_mb():
         return None
 
 
+def small_card():
+    return (graphics_memory_mb() or PS5_SMALL_CARD_MB) < PS5_SMALL_CARD_MB
+
+
 def ps5_settings(engine, title_id, work):
     """The engine's settings, as its own launcher gives them, then those for this PC and for this game."""
     folder = Path(engine).parent
@@ -805,7 +811,7 @@ def ps5_settings(engine, title_id, work):
         settings.update(PS5_MEMORY)
         settings.update(KYTY_FRAME_TIMES_LOG=str(work / PS5_FRAMES), KYTY_VRAM_STATS="1",
                         KYTY_VRAM_STATS_FILE=str(work / PS5_VIDEO_MEMORY))
-        if (graphics_memory_mb() or PS5_SMALL_CARD_MB) < PS5_SMALL_CARD_MB:
+        if small_card():
             settings.update(PS5_SMALL_CARD)
         settings.update(read_ps5_settings(title))
         settings["KYTY_TITLE_PRESET"] = title.name if title.is_file() else "none"
@@ -827,6 +833,9 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
         command.append("--fullscreen")
     if fps:
         command += ["--vblank-frequency", str(fps)]
+    patches = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json"
+    if patches.is_file() and small_card():
+        command += ["--game-patch", str(patches)]
     command += ["--game", game["folder"]]
     started, began = datetime.now(timezone.utc).isoformat(), time.monotonic()
     for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):

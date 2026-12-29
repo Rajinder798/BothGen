@@ -75,6 +75,16 @@ the first level, Sky Garden, at 10 to 20 FPS, both at 2432x1368 inside the game.
 busy and held at 87 degrees and 1237 MHz. It used 3.5 GB; textures were only 0.27 GB of that, and about
 0.7 GB were pictures the game had not used for thousands of frames, which the settings now release.
 
+Third run, with ray tracing off through `ps5-settings.json`: 1376 seconds, closed normally, 10 freezes instead
+of 25 and the longest 3.7 seconds instead of 17.6. Sky Garden ran at about 15 FPS. A frame took the graphics
+card 45 to 65 ms at 1237 MHz, spread over the scene, its lighting and shadows, with 5 to 25 ms of waiting. The
+game had already gone down to its lowest picture size, 1920x1080.
+
+`config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step to 1280x720 on small cards. It
+changes the size tables in memory through the engine's `--game-patch`; the game's files stay as they are. It
+also doubles five command buffers, which the engine does by itself only for version 01.018.000. The game's
+program holds the expected bytes at every place; the patch has not been run yet.
+
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
-The F12 code was tested as a small program under Wine, not yet in the engine. The fork's notes measured about 6.3 GB for this
+The fork's notes measured about 6.3 GB for this
 game on a larger card, so 4 GB stays the main limit.

@@ -268,12 +268,13 @@ class PlayGameTests(unittest.TestCase):
             path.write_text(json.dumps(values), encoding="utf-8")
 
         folder = self.engine.parent
-        card = mock.Mock(side_effect=[4096, 8192, None])
+        card = mock.Mock(return_value=4096)
         with mock.patch.dict(os.environ, {"KYTY_LEFT_OVER": "1"}), \
                 mock.patch.object(play_game, "graphics_memory_mb", card):
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
             write(folder / "u59-preset.json", KYTY_A="engine", KYTY_B="engine", KYTY_C="engine")
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            card.return_value = 8192
             write(folder / "u59-preset.PPSA00000.json", KYTY_B="game", KYTY_C="game")
             write(self.state / "PPSA00000/ps5-settings.json", KYTY_C="player", **{lazy: "0"})
             _, report = play_game.play_ps5(game, self.engine, self.state, runner=runner)
@@ -289,6 +290,32 @@ class PlayGameTests(unittest.TestCase):
                          ["engine", "game", "player", "0", "u59-preset.PPSA00000.json"])
         self.assertEqual(report["settings"], seen[2])
         self.assertEqual(len(seen), 3)
+
+    def test_ps5_patches_are_for_one_version_and_small_cards(self):
+        game, seen = play_game.inspect_game(self.ps5_game()), []
+
+        def runner(command, cwd, **output):
+            seen.append("--game-patch" in command)
+            return SimpleNamespace(returncode=0)
+
+        patches = self.root / "patches"
+        patches.mkdir()
+        (patches / "PPSA00000-01.000.000.json").write_text("{}")
+        with mock.patch.object(play_game, "PS5_PATCHES", patches), \
+                mock.patch.object(play_game, "graphics_memory_mb", return_value=4096) as card:
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            play_game.play_ps5({**game, "version": "01.001.000"}, self.engine, self.state, runner=runner)
+            card.return_value = 8192
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        self.assertEqual(seen, [True, False, False])
+        for path in play_game.PS5_PATCHES.glob("*.json"):
+            plan = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(path.stem, f"{plan['id']}-{plan['version']}")
+            for change in (change for mod in plan["mods"] for change in mod["memory"]):
+                off, on = bytes.fromhex(change["off"]), bytes.fromhex(change["on"])
+                self.assertEqual(len(off), len(on))
+                self.assertNotEqual(off, on)
+                self.assertGreater(int(change["offset"], 16), 0)
 
     def test_frame_generation_reaches_both_engines_and_nothing_else(self):
         layer = self.root / "framegen"
