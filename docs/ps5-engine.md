@@ -83,7 +83,9 @@ game had already gone down to its lowest picture size, 1920x1080.
 `config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step to 1280x720 on small cards. It
 changes the size tables in memory through the engine's `--game-patch`; the game's files stay as they are. It
 also doubles five command buffers, which the engine does by itself only for version 01.018.000. The game's
-program holds the expected bytes at every place; the patch has not been run yet.
+program holds the expected bytes at every place; a fourth run
+of 386 seconds did not use the patch, because an app window from before the update was still running. The app
+now notices that. The patch itself has not been run yet.
 
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
 The fork's notes measured about 6.3 GB for this

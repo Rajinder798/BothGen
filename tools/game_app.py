@@ -11,6 +11,7 @@ window gets, so other programs' web pages cannot start games or read anything.
 import argparse
 import contextlib
 from datetime import datetime
+import hashlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -312,7 +313,7 @@ class App:
     def __init__(self, library=None, state=STATE, builder=None):
         self.library, self.state, self.builder = library or Library(state), state, builder or Builder(state)
         self.lock, self.running, self.message = threading.Lock(), None, None
-        self.key, self.last_request = secrets.token_urlsafe(24), time.monotonic()
+        self.key, self.last_request, self.code = secrets.token_urlsafe(24), time.monotonic(), code_version()
 
     def options(self, title_id):
         saved = read_json(self.state / title_id / "app-options.json", {})
@@ -376,6 +377,8 @@ class App:
         play_game.write_json(work / "app-options.json", self.clean(value))
 
     def play(self, title_id):
+        if code_version() != self.code:
+            raise play_game.PlayError("The app was updated. Close this window and open the app again.")
         game = self.game(title_id)
         options = self.options(title_id)
         engine = choose_engine(game, options["engine"])
@@ -559,16 +562,32 @@ def pick_folder():
     print(folder_dialog.choose("Choose a PS4 or PS5 game folder") or "")
 
 
+def code_version():
+    """Changes with the app's own files. A copy that is still running from before would keep using old ones."""
+    digest = hashlib.sha256()
+    for path in (Path(__file__), Path(play_game.__file__), *sorted(PAGE.iterdir())):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def already_open(state):
     """The address of an app that is still running, so a second start shows its window."""
-    url = read_json(state / "app.json", {}).get("url")
+    saved = read_json(state / "app.json", {})
+    url = saved.get("url")
     if not isinstance(url, str) or not re.fullmatch(r"http://127\.0\.0\.1:\d+/open/[\w-]+", url):
         return None
     with contextlib.suppress(OSError):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
         with opener.open(url, timeout=2) as response:
-            if response.status == 200:
-                return url
+            if response.status != 200:
+                return None
+        if saved.get("code") == code_version():
+            return url
+        # An older copy: leave it alone only while it runs a game or builds an engine.
+        with opener.open(url.split("/open/")[0] + "/api/state", timeout=10) as response:
+            now = json.loads(response.read())
+        if now.get("running") or (now.get("build") or {}).get("running"):
+            return url
     return None
 
 
@@ -590,7 +609,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(app))
     server.daemon_threads = True
     url = f"http://127.0.0.1:{server.server_address[1]}/open/{app.key}"
-    play_game.write_json(STATE / "app.json", dict(url=url))
+    play_game.write_json(STATE / "app.json", dict(url=url, code=app.code))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if args.no_window:
         print(url, flush=True)
