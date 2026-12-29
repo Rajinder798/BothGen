@@ -862,18 +862,22 @@ def ps5_speed_test(work, settings):
         return
     settings = {**settings, **always}
 
-    def write(number):
-        way = ways[number // 2 % len(ways)] if number % 2 else {}
+    def write(number, way=None):
+        if way is None:
+            way = ways[number // 2 % len(ways)] if number % 2 else {}
         lines = [f"{name}={way.get(name, settings.get(name) or '')}" for name in names]
         with contextlib.suppress(OSError):  # The engine may be reading it; the next turn comes soon.
             (work / PS5_LIVE).write_text("\n".join([*lines, f"KYTY_LIVE_SEQ={number}", ""]), encoding="ascii")
 
     def turns():
-        number = 0
+        number, began = 0, time.monotonic()
         if stop.wait(test.get("after", 0)):
             return
         while not stop.wait(test["seconds"]):
             number += 1
+            if "until" in test and time.monotonic() - began > test["until"]:
+                write(number, test["ways"][test["last"]] if "last" in test else {})
+                return
             write(number)
 
     write(0)
@@ -1000,6 +1004,13 @@ def ps5_settings(engine, title_id, work):
     return {**inherited, **settings}
 
 
+def game_changes(path):
+    """The changes that start switched off, as the engine's switch for them: a bit for each, the first is 1."""
+    mods = json.loads(path.read_text(encoding="utf-8")).get("mods", ())
+    off = sum(1 << number for number, mod in enumerate(mods) if mod.get("start") == "off")
+    return {"KYTY_GAME_MODS_OFF": str(off)} if off else {}
+
+
 def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.run, extra_frames=False):
     """One persistent folder per title: KytyPS5 keeps saves and shaders in its working folder."""
     work = state / game["title_id"]
@@ -1013,14 +1024,15 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
         command.append("--fullscreen")
     if fps:
         command += ["--vblank-frequency", str(fps)]
-    patches = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json"
+    patches, changes = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json", {}
     if patches.is_file() and small_card():
         command += ["--game-patch", str(patches)]
+        changes = game_changes(patches)
     command += ["--game", game["folder"]]
     started, began = datetime.now(timezone.utc).isoformat(), time.monotonic()
     for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):
         (work / name).unlink(missing_ok=True)
-    settings, free = ps5_settings(engine, game["title_id"], work), memory()
+    settings, free = {**changes, **ps5_settings(engine, game["title_id"], work)}, memory()
     with record_gpu(work / GPU_LOG), record_cpu(work / CPU_LOG), ps5_speed_test(work, settings) as live, \
             environment({**settings, **live}), frame_generation(work, extra_frames), log.open("wb") as output:
         code = runner(command, cwd=work, stdout=output, stderr=subprocess.STDOUT).returncode

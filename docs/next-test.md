@@ -6,11 +6,13 @@ Written on 29 December 2026, after the run in which the PS5 engine measured itse
 
 1. Close the app and open it again. **Engines**, PS5 engine, **Update**. Do not play while it builds.
 2. Let the laptop cool down for 5 to 10 minutes, plugged in.
-3. Start Astro Bot, go to the same place in Sky Garden and stand still there until minute 8. From minute 3
-   the old and the new way take turns every 10 seconds.
-4. Then play for 5 minutes, also into another area. Quit the game normally.
+3. Start Astro Bot, go to the same place in Sky Garden and stand still there until minute 9. From minute 3
+   five changes take turns every 10 seconds: the old waiting, no very small shadows, two shadow layers, simpler
+   models, and the last three together.
+4. After minute 9 those three stay on. Play for 5 minutes, also into another area, and press F12 at a few
+   places. Quit the game normally.
 
-Say if textures are missing or wrong, or if the game stops: the change is in how the engine releases video memory.
+Say if shadows or things in the distance look worse, if textures are missing or wrong, or if the game stops.
 
 ## B. God of War III, only if its folder is on the laptop again
 

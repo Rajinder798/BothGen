@@ -113,6 +113,7 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 - [x] Run Astro Bot on a 4 GB card without stopping for lack of video memory (longest session 23 minutes).
 - [x] Measure the engine built for speed: about 1 FPS in the first level.
 - [ ] Stop the wait in the engine's memory collector (22% of its busiest thread) and measure the gain.
+- [ ] Measure the game's own settings for fewer shadows and simpler models, and keep those that look right.
 - [ ] Hold 30 FPS in Astro Bot's first level (11 to 15 FPS before that build).
 - [ ] Test frame generation with this engine.
 - [ ] Try a second PS5 title.

@@ -345,23 +345,43 @@ class PlayGameTests(unittest.TestCase):
         with self.assertRaises(play_game.PlayError):
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
 
+    def test_ps5_speed_test_can_end_with_one_way(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        test = dict(seconds=0.01, until=0.1, last="best", ways={"fast": {"KYTY_A": "2"}, "best": {"KYTY_A": "9"}})
+        (work / "ps5-speed-test.json").write_text(json.dumps(test))
+        seen = []
+
+        def runner(command, cwd, **output):
+            time.sleep(0.5)
+            for _ in range(2):  # It stays after the turns are over.
+                seen.append(Path(os.environ["KYTY_LIVE_FILE"]).read_text().split())
+                time.sleep(0.1)
+            return SimpleNamespace(returncode=0)
+
+        play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][0], "KYTY_A=9")
+
     def test_ps5_patches_are_for_one_version_and_small_cards(self):
         game, seen = play_game.inspect_game(self.ps5_game()), []
 
         def runner(command, cwd, **output):
-            seen.append("--game-patch" in command)
+            seen.append(("--game-patch" in command, os.environ.get("KYTY_GAME_MODS_OFF")))
             return SimpleNamespace(returncode=0)
 
         patches = self.root / "patches"
         patches.mkdir()
-        (patches / "PPSA00000-01.000.000.json").write_text("{}")
+        mods = [{}, dict(start="off"), {}, dict(start="off")]
+        (patches / "PPSA00000-01.000.000.json").write_text(json.dumps(dict(mods=mods)))
         with mock.patch.object(play_game, "PS5_PATCHES", patches), \
                 mock.patch.object(play_game, "graphics_memory_mb", return_value=4096) as card:
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
             play_game.play_ps5({**game, "version": "01.001.000"}, self.engine, self.state, runner=runner)
             card.return_value = 8192
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
-        self.assertEqual(seen, [True, False, False])
+        # The second and the fourth change wait for a test; the engine's switch has a bit for each.
+        self.assertEqual(seen, [(True, "10"), (False, None), (False, None)])
         for path in play_game.PS5_PATCHES.glob("*.json"):
             plan = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(path.stem, f"{plan['id']}-{plan['version']}")

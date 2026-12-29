@@ -114,17 +114,28 @@ of its time in the collector that releases unused buffers, almost all of it wait
 memory mark, which a 4 GB card never leaves in this level, it runs about eight times a frame and first waited for
 every unfinished copy to guest memory. A committed draw itself takes 6.5 to 7.5 microseconds; the fork's notes give 5.4 on
 a Ryzen 9 7950X3D. `research/ps5/collector-without-waiting.patch` passes over the buffers of unfinished copies
-instead; `KYTY_GC_NO_WAIT=0` brings the waiting back. It compiles on Linux and has not run in the game yet.
+instead; `KYTY_GC_NO_WAIT=0` brings the waiting back. It was built on the test laptop and has not run in the game yet.
 
 In the same run seven groups of settings that the fork leaves off were compared, two or three turns each. None gave
 a clear gain; all together cost 9%.
+
+With less waiting the graphics card comes next. In a recorded frame of this level at 1280x720 it worked for 40 ms:
+12.5 ms for the 2,000 draws of the scene's surfaces, 12 ms of compute work and 4.5 ms for shadows, which are 1,840 of the
+4,730 draws and 7.4 of the 17 million triangles. The game's program has settings of its own for this, found by their
+names in its scene settings (`ShadowRatioCullingPixelCount`, `DirShadowCascadeCap`, and the choice of a model's detail by
+its size on the screen). Three more changes in the game's patch file use them, in memory only like the others: no
+shadows narrower than 16 pixels of the shadow map, at most two shadow layers instead of three, and models as detailed
+as the lower picture size can show. They start switched off, because nobody has seen them in the game yet.
+`research/ps5/switch-game-changes.patch` lets `KYTY_GAME_MODS_OFF` switch such changes while the game runs: a number with
+a bit for each change that is off, 1 for the first. Without a bit for them the first two are always on.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
 holds settings for the whole run, such as the engine's own measurements: `KYTY_CP_GAP_STATS` (time of the
 committing thread by cause) and `KYTY_CP_SAMPLER` (what it is doing, sampled). `last-run.json` also has the
-processor's real speed under `cpu`, and Windows' power mode.
+processor's real speed under `cpu`, and Windows' power mode. `"until": 480` ends the turns after that many seconds, and
+`"last"` names the way that then stays.
 
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
 The fork's notes measured about 6.3 GB for this
