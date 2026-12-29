@@ -2,6 +2,7 @@
 # Unified-diff context deliberately contains space-only lines.
 /research/shadps4/*.patch text eol=lf -whitespace
 /research/shadps4/*.h text eol=lf
+/research/ps5/*.patch text eol=lf -whitespace
 /research/homebrew/**/*.cpp text eol=lf
 /tests/hotplug_endpoint_observer.cpp text eol=lf
 # The link inventory record pins this table by hash.

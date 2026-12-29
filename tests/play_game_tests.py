@@ -230,9 +230,10 @@ class PlayGameTests(unittest.TestCase):
         game = play_game.inspect_game(self.ps5_game())
         calls = []
 
-        def runner(command, cwd):
+        def runner(command, cwd, stdout, stderr):
             calls.append((command, cwd))
-            (cwd / "ps5-log.txt").write_text("start\nNot implemented (x) in file.cpp\nlast\n")
+            stdout.write(b"start\n--- Error ---\nallocate failed: ErrorOutOfDeviceMemory (-2)\nNot implemented (x)\nlast\n")
+            (cwd / "ps5-frames.csv").write_text("1000000,20000\n1020000,20000\n1040000,20000\n12040000,1000000\n12")
             return SimpleNamespace(returncode=1)
 
         path, report = play_game.play_ps5(game, self.engine, self.state, runner=runner)
@@ -240,18 +241,25 @@ class PlayGameTests(unittest.TestCase):
         self.assertEqual(command[-2:], ["--game", game["folder"]])
         self.assertEqual(cwd, self.state / "PPSA00000")
         self.assertEqual((report["crashed"], report["errors"], report["last_lines"][-1]),
-                         (True, ["Not implemented (x) in file.cpp"], "last"))
+                         (True, ["--- Error --- allocate failed: ErrorOutOfDeviceMemory (-2)",
+                                 "Not implemented (x)"], "last"))
+        self.assertEqual(report["hints"], ["The graphics card ran out of memory."])
+        rate = report["frame_rate"]
+        self.assertEqual((rate["average"], rate["worst_10_seconds"], rate["freezes"], rate["longest_frame_ms"]),
+                         (3.8, 1.0, 1, 1000))
+        self.assertEqual([row["at_seconds"] for row in rate["timeline"]], [10, 20])
+        self.assertEqual(play_game.session(report)["fps"], 3.8)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), report)
         _, second = play_game.play_ps5(game, self.engine, self.state, fps=60,
                                        runner=lambda *a, **k: SimpleNamespace(returncode=0))
-        self.assertFalse(second["log_found"])
+        self.assertEqual((second["last_lines"], second["frame_rate"], second["hints"]), ([], None, []))
         self.assertIn("--vblank-frequency", second["command"])
 
     def test_ps5_settings_come_from_the_engine_then_the_game_then_the_player(self):
         game, seen = play_game.inspect_game(self.ps5_game()), []
         lazy = "KYTY_GUEST_BACKING_LAZY_COMMIT"
 
-        def runner(command, cwd):
+        def runner(command, cwd, **output):
             seen.append({name: value for name, value in os.environ.items() if name.startswith("KYTY_")})
             return SimpleNamespace(returncode=0)
 
@@ -260,7 +268,9 @@ class PlayGameTests(unittest.TestCase):
             path.write_text(json.dumps(values), encoding="utf-8")
 
         folder = self.engine.parent
-        with mock.patch.dict(os.environ, {"KYTY_LEFT_OVER": "1"}):
+        card = mock.Mock(side_effect=[4096, 8192, None])
+        with mock.patch.dict(os.environ, {"KYTY_LEFT_OVER": "1"}), \
+                mock.patch.object(play_game, "graphics_memory_mb", card):
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
             write(folder / "u59-preset.json", KYTY_A="engine", KYTY_B="engine", KYTY_C="engine")
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
@@ -273,6 +283,7 @@ class PlayGameTests(unittest.TestCase):
             with self.assertRaisesRegex(play_game.PlayError, "may only hold KYTY_"):
                 play_game.play_ps5(game, self.engine, self.state, runner=runner)
         self.assertEqual(seen[0], {})
+        self.assertEqual((seen[1]["KYTY_TEXTURE_REDUCE"], seen[2].get("KYTY_TEXTURE_REDUCE")), ("2", None))
         self.assertEqual((seen[1]["KYTY_B"], seen[1][lazy], seen[1]["KYTY_TITLE_PRESET"]), ("engine", "1", "none"))
         self.assertEqual([seen[2][name] for name in ("KYTY_A", "KYTY_B", "KYTY_C", lazy, "KYTY_TITLE_PRESET")],
                          ["engine", "game", "player", "0", "u59-preset.PPSA00000.json"])
@@ -284,7 +295,7 @@ class PlayGameTests(unittest.TestCase):
         layer.mkdir()
         seen = []
 
-        def runner(command, cwd):
+        def runner(command, cwd, **output):
             seen.append({name: os.environ.get(name) for name in ("VK_LAYER_PATH", "VK_INSTANCE_LAYERS")})
             if os.environ.get("PS4_RUNTIME_FRAMEGEN_LOG"):
                 Path(os.environ["PS4_RUNTIME_FRAMEGEN_LOG"]).write_text(self.notes)

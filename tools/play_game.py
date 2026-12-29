@@ -78,6 +78,12 @@ PS5_BUILD = ROOT / ("engine-ps5/ps5-build.json" if INSTALLED else "build/upstrea
 PS5_PRESET, PS5_OWN_SETTINGS = "u59-preset.json", "ps5-settings.json"
 # Take the console's memory as the game uses it, not all at once: a 16 GB PC may not have it to give.
 PS5_MEMORY = {"KYTY_GUEST_BACKING_LAZY_COMMIT": "1", "KYTY_GUEST_BACKING_LAZY_ZERO": "1"}
+# For cards with less memory than this. Astro Bot filled 4 GB in its first cutscene and stopped. These leave
+# out the two largest sizes of big textures and keep upload space and spare memory small.
+PS5_SMALL_CARD_MB = 7000
+PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_TEXTURE_STAGING_REBAR": "0",
+                  "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64"}
+PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
 
 BASE_CONFIG = {
     "General": {"show_fps_counter": True},
@@ -331,7 +337,9 @@ def ps5_build():
     """The source version of the PS5 engine that is built, or None."""
     try:
         value = json.loads(PS5_BUILD.read_text(encoding="utf-8"))
-        return value["revision"] if value["status"] == "ps5_engine_built" and PS5_ENGINE.is_file() else None
+        if value["status"] != "ps5_engine_built" or not PS5_ENGINE.is_file():
+            return None
+        return "+".join([value["revision"], *(patch[:12] for patch in value.get("patches", ()))])
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -718,14 +726,45 @@ def play(game, engine, state, fullscreen=False, reset=False, fps=None, runner=su
     return finish(work, report)
 
 
+def ps5_frame_rate(path):
+    """The same totals as frame_rate(), from the engine's list of when each frame came and how long it took."""
+    windows, freezes, first = {}, [], None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else ():
+        try:
+            at, took = map(int, line.split(","))
+        except ValueError:
+            continue  # A run that stops at once can leave half a line.
+        first = at - took if first is None else first
+        second = (at - first) // 1_000_000
+        windows.setdefault(second // 10, []).append(took / 1000)
+        if took >= 500_000:
+            freezes.append(dict(at_seconds=second, ms=took // 1000))
+    if not windows:
+        return None
+    timeline = [dict(at_seconds=(number + 1) * 10, average=round(1000 * len(times) / sum(times), 1),
+                     low=round(1000 / sorted(times)[int(len(times) * 0.99)], 1), longest_ms=round(max(times)))
+                for number, times in sorted(windows.items())]
+    times = [value for row in windows.values() for value in row]
+    return dict(average=round(1000 * len(times) / sum(times), 1),
+                worst_10_seconds=min(row["average"] for row in timeline),
+                median_1_percent_low=round(statistics.median(row["low"] for row in timeline), 1),
+                longest_frame_ms=round(max(times)), freezes=len(freezes),
+                worst_freezes=sorted(freezes, key=lambda item: -item["ms"])[:10], timeline=timeline)
+
+
 def summarize_ps5(log_path):
     """KytyPS5 prints its last message to this log; keep that and anything that looks fatal."""
-    result = dict(log=str(log_path), log_found=log_path.is_file(), hints=[], errors=[], last_lines=[])
+    result = dict(log=str(log_path), log_found=log_path.is_file(), hints=[], errors=[], last_lines=[],
+                  frame_rate=ps5_frame_rate(log_path.with_name(PS5_FRAMES)))
     if result["log_found"]:
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         fatal = re.compile(r"not implemented|exit\(|fatal|assert|device.?lost|device loss|out of.*memory|--- error|"
                            r"unhandled|validation failed|unsupported", re.IGNORECASE)
-        result["errors"] = [line.strip()[:400] for line in lines if fatal.search(line)][-10:]
+        # The reason stands on the line after "--- Error ---".
+        result["errors"] = [" ".join(part.strip() for part in lines[i:i + 1 + line.startswith("---")])[:400]
+                            for i, line in enumerate(lines) if fatal.search(line)][-10:]
+        if any("ErrorOutOfDeviceMemory" in line for line in result["errors"]):
+            result["hints"].append("The graphics card ran out of memory.")
         result["last_lines"] = lines[-40:]
     return result
 
@@ -743,6 +782,18 @@ def read_ps5_settings(path):
     return values
 
 
+def graphics_memory_mb():
+    """The NVIDIA card's memory, or None."""
+    tool = shutil.which("nvidia-smi")
+    try:
+        text = subprocess.run([tool, "--query-gpu=memory.total", "--format=csv,noheader,nounits"], timeout=10,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout if tool else ""
+        return max(int(line) for line in text.split())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def ps5_settings(engine, title_id, work):
     """The engine's settings, as its own launcher gives them, then those for this PC and for this game."""
     folder = Path(engine).parent
@@ -750,6 +801,10 @@ def ps5_settings(engine, title_id, work):
     title = folder / PS5_PRESET.replace(".json", f".{title_id}.json")
     if settings:
         settings.update(PS5_MEMORY)
+        settings.update(KYTY_FRAME_TIMES_LOG=str(work / PS5_FRAMES), KYTY_VRAM_STATS="1",
+                        KYTY_VRAM_STATS_FILE=str(work / PS5_VIDEO_MEMORY))
+        if (graphics_memory_mb() or PS5_SMALL_CARD_MB) < PS5_SMALL_CARD_MB:
+            settings.update(PS5_SMALL_CARD)
         settings.update(read_ps5_settings(title))
         settings["KYTY_TITLE_PRESET"] = title.name if title.is_file() else "none"
     settings.update(read_ps5_settings(work / PS5_OWN_SETTINGS))
@@ -764,17 +819,20 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
     log = work / "ps5-log.txt"
     if log.exists():
         os.replace(log, work / "ps5-log.previous.txt")
-    command = [str(engine), "--shader-cache", "--printf-direction", "File", "--printf-output-file", str(log)]
+    # Its full log is 20 MB a minute and slows the game. What it prints without one has the errors.
+    command = [str(engine), "--shader-cache", "--printf-direction", "Silent"]
     if fullscreen:
         command.append("--fullscreen")
     if fps:
         command += ["--vblank-frequency", str(fps)]
     command += ["--game", game["folder"]]
     started, began = datetime.now(timezone.utc).isoformat(), time.monotonic()
-    (work / GPU_LOG).unlink(missing_ok=True)
+    for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):
+        (work / name).unlink(missing_ok=True)
     settings, free = ps5_settings(engine, game["title_id"], work), memory()
-    with record_gpu(work / GPU_LOG), environment(settings), frame_generation(work, extra_frames):
-        code = runner(command, cwd=work).returncode
+    with record_gpu(work / GPU_LOG), environment(settings), frame_generation(work, extra_frames), \
+            log.open("wb") as output:
+        code = runner(command, cwd=work, stdout=output, stderr=subprocess.STDOUT).returncode
     report = dict(schema_version=1, game=game, engine=str(engine), profile="ps5", command=command, started_at=started,
                   build=ps5_build(), memory_before=free, settings={k: v for k, v in settings.items() if v is not None},
                   frame_generation=summarize_frame_generation(work, extra_frames),

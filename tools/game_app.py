@@ -225,8 +225,10 @@ class Builder:
         value = read_json(BUILDS[kind][1], {})
         built = isinstance(value, dict) and value.get("status") == BUILDS[kind][2]
         if kind == "ps5":
-            wanted = read_json(play_game.ROOT / "config/ps5-engine.json", {}).get("revision")
-            return dict(built=play_game.PS5_ENGINE.is_file(), current=built and value.get("revision") == wanted)
+            wanted = read_json(play_game.ROOT / "config/ps5-engine.json", {})
+            patches = [patch["sha256"] for patch in wanted.get("patches", ())]
+            return dict(built=play_game.PS5_ENGINE.is_file(), current=built and
+                        (value.get("revision"), value.get("patches")) == (wanted.get("revision"), patches))
         wanted = read_json(play_game.ROOT / "config/image-aliasing.json", {}).get("expected_tree")
         return dict(built=play_game.OWN_ENGINE.is_file(), current=built and value.get("patched_tree") == wanted)
 
@@ -386,9 +388,9 @@ class App:
         threading.Thread(target=self.run, args=(game, engine, options), daemon=True).start()
 
     def run(self, game, engine, options):
-        def runner(command, cwd):
+        def runner(command, **options):
             # Without a console of our own, Windows would open one for the engine.
-            return subprocess.run(command, cwd=cwd, creationflags=NO_WINDOW)
+            return subprocess.run(command, creationflags=NO_WINDOW, **options)
 
         message = None
         try:

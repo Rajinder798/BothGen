@@ -12,7 +12,8 @@ through this launcher, so this is not a compatibility claim.
 | `param.json` | PS5 | [KytyPS5](https://github.com/KytyPS5/KytyPS5) in [Jetsku's fork](https://github.com/Jetsku/KytyPS5), started as a separate program |
 
 The two engines share no code, memory, saves or settings, which keeps the boundary in
-`docs/product-vision.md`. No KytyPS5 code is copied into this repository.
+`docs/product-vision.md`. `research/ps5` holds this
+project's own small patches to KytyPS5, under its licence; no other code from it is kept here.
 
 ## Use
 
@@ -23,7 +24,8 @@ The two engines share no code, memory, saves or settings, which keeps the bounda
 
 The build needs an internet connection and the Visual Studio Build Tools that the PS4
 engine already uses. It does not need Qt. Each title has `build/play/<TITLE_ID>/` with
-its saves, shader cache, `ps5-log.txt` and `last-run.json`.
+its saves, shader cache, `ps5-log.txt` with the engine's errors, `ps5-frames.csv` with each frame's time,
+`ps5-video-memory.txt` and `last-run.json`.
 
 [Frame generation](frame-generation.md) is meant to work here too, and is not tested with this engine.
 
@@ -34,8 +36,9 @@ The engine is set through `KYTY_` variables. The build puts the fork's own files
 
 1. `u59-preset.json`, for every game
 2. two switches that take the console's memory as it is used, for PCs with 16 GB
-3. `u59-preset.<TITLE_ID>.json`, for this game
-4. `build/play/<TITLE_ID>/ps5-settings.json`, your own, in the same format
+3. on a card with less than 7 GB: big textures without their two largest sizes, and smaller spare memory
+4. `u59-preset.<TITLE_ID>.json`, for this game
+5. `build/play/<TITLE_ID>/ps5-settings.json`, your own, in the same format
 
 `KYTY_` variables already set in Windows are ignored. `last-run.json` lists what was used.
 
@@ -58,8 +61,12 @@ in this repository.
 
 ## Checked so far
 
-The launcher's detection, its settings and the build recipe have host tests. The fork has
-not been compiled with this recipe yet, on Linux or Windows, and no PS5 game has been run.
+The launcher's detection, its settings and the build recipe have host tests.
 
-The main risk on the test laptop is its 4 GB graphics card. The fork's notes measured about
-6.3 GB for Astro Bot on a larger card, so it may be slow or run out of graphics memory.
+First run, 29 December 2026: the owner's Astro Bot dump (01.019.000) on an RTX 3050 laptop card with 4 GB
+showed its logos and title screen at 60 FPS and played part of the opening cutscene at 25 to 28 FPS, with
+sound. After 345 seconds the engine stopped: `allocate sparse image memory failed: ErrorOutOfDeviceMemory`.
+The engine puts ordinary images in system memory when video memory is full, but had no such step for
+streamed textures. `research/ps5/full-video-memory.patch` adds it, and the settings for small cards above
+lower the need. Neither has been run with the game yet. The fork's notes measured about 6.3 GB for this
+game on a larger card, so 4 GB stays the main limit.

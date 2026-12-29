@@ -61,6 +61,37 @@ class Ps5EngineTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "local changes"):
                 builder.fetch(source, item)
 
+    def test_patches_are_applied_once_and_nothing_else_is_accepted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, patch = Path(temporary) / "source", Path(temporary) / "one.patch"
+
+            def git(*arguments):
+                return subprocess.check_output(["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t",
+                                                "-c", "core.autocrlf=false", *arguments], text=True).strip()
+
+            subprocess.run(["git", "init", "--quiet", str(source)], check=True)
+            (source / "a.txt").write_bytes(b"a\n")
+            git("add", "a.txt")
+            git("commit", "--quiet", "-m", "a")
+            (source / "a.txt").write_bytes(b"b\n")
+            patch.write_bytes(git("diff").encode() + b"\n")
+            git("add", "a.txt")
+            tree = git("write-tree")
+            git("reset", "--quiet", "--hard")
+            pinned = [dict(path=patch, sha256=builder.baseline.digest(patch), expected_tree=tree)]
+            with self.assertRaisesRegex(RuntimeError, "not the pinned patch"):
+                builder.apply_patches(source, [{**pinned[0], "sha256": "0" * 64}])
+            builder.apply_patches(source, pinned)
+            builder.apply_patches(source, pinned)
+            self.assertEqual((source / "a.txt").read_bytes(), b"b\n")
+            (source / "b.txt").write_text("new")
+            with self.assertRaisesRegex(RuntimeError, "local changes"):
+                builder.apply_patches(source, pinned)
+
+    def test_the_pinned_patches_are_the_ones_here(self):
+        for patch in builder.load_contract()["patches"]:
+            self.assertEqual(builder.baseline.digest(ROOT / patch["path"]), patch["sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()

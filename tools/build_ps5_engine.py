@@ -29,6 +29,8 @@ COMPILERS = ("-G", "Ninja", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER
 
 def load_contract():
     contract = json.loads((ROOT / "config/ps5-engine.json").read_text(encoding="utf-8"))
+    if not all(len(patch["sha256"]) == 64 and len(patch["expected_tree"]) == 40 for patch in contract["patches"]):
+        raise ValueError("Patches must be pinned by hash and result")
     for item in (contract, contract["shader_compiler"]):
         if len(item["revision"]) != 40 or not item["repository"].startswith("https://"):
             raise ValueError("Sources must be pinned to a full revision over HTTPS")
@@ -48,8 +50,25 @@ def fetch(source, item):
                      "--init", "--recursive", "--depth=1", "--jobs=4", cwd=source)
     if baseline.command("git", "rev-parse", "HEAD", cwd=source, capture=True) != item["revision"]:
         raise RuntimeError(f"{source.name} is not at the pinned revision")
-    if baseline.command("git", "status", "--porcelain", cwd=source, capture=True):
+    apply_patches(source, item.get("patches", ()))
+
+
+def apply_patches(source, patches):
+    """This project's changes, kept in the checkout's index, so any other change is noticed."""
+    def git(*arguments):
+        return baseline.command("git", "-c", "core.autocrlf=false", *arguments, cwd=source, capture=True)
+
+    trees = [git("rev-parse", "HEAD^{tree}"), *(patch["expected_tree"] for patch in patches)]
+    current = git("write-tree")
+    if git("diff", "--name-only") or git("ls-files", "--others", "--exclude-standard") or current not in trees:
         raise RuntimeError(f"{source.name} has local changes; refusing to build it as the pinned version")
+    for patch in patches[trees.index(current):]:
+        path = ROOT / patch["path"]
+        if baseline.digest(path) != patch["sha256"]:
+            raise RuntimeError(f"{path.name} is not the pinned patch")
+        git("apply", "--index", path)
+        if git("write-tree") != patch["expected_tree"]:
+            raise RuntimeError(f"{path.name} did not give the expected source")
 
 
 def copy_presets(pattern, output=None):
@@ -87,7 +106,8 @@ def main():
     contract = load_contract()
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     report = dict(status="preparing", engine=contract["name"], repository=contract["repository"],
-                  revision=contract["revision"], game_tested=False, redistribution_approved=False)
+                  revision=contract["revision"], patches=[patch["sha256"] for patch in contract["patches"]],
+                  game_tested=False, redistribution_approved=False)
     try:
         fetch(SOURCE, contract)
         fetch(GLSLANG_SOURCE, contract["shader_compiler"])
