@@ -692,7 +692,8 @@ CPU_LOG = "cpu.csv"
 CPU_COUNTERS = (r"\Processor Information(_Total)\% Processor Performance", r"\Processor Information(0,2)\% Processor Performance",
                 r"\Processor Information(_Total)\% Processor Time", r"\Processor Information(_Total)\% Performance Limit",
                 r"\Processor Information(_Total)\Processor Frequency")
-POWER_MODES = {"00000000": "balanced", "961cc777": "best power efficiency", "3af9b8d9": "better performance",
+# Without a mode of its own Windows follows the power plan, such as High performance, which hides the modes.
+POWER_MODES = {"00000000": "as the power plan", "961cc777": "best power efficiency", "3af9b8d9": "better performance",
                "ded574b5": "best performance"}
 
 
