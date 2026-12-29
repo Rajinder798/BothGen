@@ -324,6 +324,27 @@ class PlayGameTests(unittest.TestCase):
                          {"fast": (100.0, 50.0), "slow": (-50.0, 50.0)})
         self.assertEqual(result["slow"]["engine_thread_busy_percent"], 50)
 
+    def test_ps5_speed_test_can_wait_and_set_things_for_the_whole_run(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        test, seen = dict(after=60, seconds=0.01, always={"KYTY_A": "3", "KYTY_C": "1"}), []
+
+        def runner(command, cwd, **output):
+            time.sleep(0.1)
+            live = os.environ.get("KYTY_LIVE_FILE")
+            seen.append((os.environ["KYTY_A"], os.environ["KYTY_C"], live and Path(live).read_text().split()))
+            return SimpleNamespace(returncode=0)
+
+        for ways in ({}, {"fast": {"KYTY_A": "2"}}):
+            (work / "ps5-speed-test.json").write_text(json.dumps({**test, "ways": ways}))
+            _, report = play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            self.assertEqual(report["settings"]["KYTY_C"], "1")
+        self.assertEqual(seen, [("3", "1", None), ("3", "1", ["KYTY_A=3", "KYTY_LIVE_SEQ=0"])])
+        self.assertNotIn("KYTY_A", os.environ)
+        (work / "ps5-speed-test.json").write_text(json.dumps(dict(always={"PATH": "x"})))
+        with self.assertRaises(play_game.PlayError):
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+
     def test_ps5_patches_are_for_one_version_and_small_cards(self):
         game, seen = play_game.inspect_game(self.ps5_game()), []
 
@@ -458,6 +479,19 @@ class PlayGameTests(unittest.TestCase):
         with play_game.record_gpu(path, [str(self.root / "missing-tool")]):
             pass  # A tool that cannot start must not stop the game.
         self.assertIsNone(play_game.summarize_gpu(path))
+
+    def test_processor_speed_is_sampled_while_the_game_runs(self):
+        path, rows = self.root / "cpu.csv", [[100.0, 90.0, 50.0, 100.0, 2688.0], None, [150.0, 60.0, 70.0, 80.0, 2688.0]]
+        with play_game.record_cpu(path, lambda: lambda: rows.pop(0) if rows else None, every=0.01):
+            deadline = time.monotonic() + 10
+            while rows and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(play_game.summarize_cpu(path), dict(
+            samples=2, rated_mhz=2688, average_clock_mhz=3360, lowest_clock_mhz=2688, engine_core_average_clock_mhz=2016,
+            engine_core_lowest_clock_mhz=1613, average_percent=60, lowest_limit_percent=80))
+        with play_game.record_cpu(path, lambda: None):
+            pass  # Without the counters the game still starts, and an old file is not taken for new.
+        self.assertIsNone(play_game.summarize_cpu(path))
 
     def test_report_totals_the_logged_frame_rate(self):
         log = self.root / "log.txt"

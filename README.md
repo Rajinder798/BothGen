@@ -42,8 +42,8 @@ Vulkan, Python 3, Git and the Visual Studio 2022 Build Tools with Clang. The PS5
 with AVX2 and downloads about 1 GB the first time.
 
 ```powershell
-git clone https://github.com/Rajinder798/ps4-runtime.git
-cd ps4-runtime
+git clone https://github.com/Rajinder798/BothGen.git
+cd BothGen
 .\open-app.bat
 ```
 

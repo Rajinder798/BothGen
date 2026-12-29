@@ -99,12 +99,22 @@ Sixth run, standing still in Sky Garden for 8 minutes while eight engine setting
 each: none gave more than about 5%; the best was a write window of 1 MiB. The thread that turns the game's
 drawing commands into Vulkan work was busy 100% of the time with about 4,600 draws a frame. So the engine is
 now built as the fork builds its releases, for speed: with LLVM 22.1.3, link-time optimisation and the fork's
-recorded profile of Astro Bot. This build was made on the test laptop on 29 December 2026 without an error. No game
-has been played with it yet, so its gain is not known.
+recorded profile of Astro Bot. This build was made on the test laptop on 29 December 2026 without an error.
+
+Seventh run, 453 seconds with that build, closed normally: Sky Garden at 13 to 15 FPS, so the gain is small. The
+opening ran at 31 to 55 FPS, less than in the fifth run; the build had ended half a minute before, and the
+processor's speed was not recorded. The engine's own counters show where the time goes. One thread reads the game's
+commands, six helpers prepare the draws, one thread commits them in order and one gives them to Vulkan. The prepared
+draws were ready 99.7% of the time, and the reading and the last thread each spent about half of it waiting. The
+committing thread is the limit, at about 14 microseconds a draw. The fork's notes name the same thread as the limit
+and give 5.4 microseconds on a Ryzen 9 7950X3D.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
-`last-run.json` lists the median gain of each.
+`last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
+holds settings for the whole run, such as the engine's own measurements: `KYTY_CP_GAP_STATS` (time of the
+committing thread by cause) and `KYTY_CP_SAMPLER` (what it is doing, sampled). `last-run.json` also has the
+processor's real speed under `cpu`, and Windows' power mode.
 
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
 The fork's notes measured about 6.3 GB for this

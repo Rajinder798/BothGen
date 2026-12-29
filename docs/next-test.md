@@ -1,18 +1,16 @@
 # What to test next
 
-Written on 29 December 2026, after the PS5 engine was built for speed on the owner's laptop.
+Written on 29 December 2026, after the first run of the PS5 engine that was built for speed.
 
-## A. Astro Bot with the new engine build
+## A. Astro Bot measures itself
 
-1. Close the app if it is open and start it again. Plug the laptop in and close other large programs.
-2. Start Astro Bot and go to the same place in Sky Garden as before.
-3. Stand still there for 2 minutes, then play for 5 minutes.
-4. Quit the game normally.
+1. Close the app if it is open. Plug the laptop in and let it cool down for 10 minutes.
+2. Open the app, start Astro Bot and go to the same place in Sky Garden as before, within 4 minutes.
+3. Stand still there until 13 minutes after the start. From minute 5 the engine changes settings every
+   10 seconds, so the speed may jump.
+4. Note anything that looks wrong meanwhile, and about when. Then quit the game normally.
 
-The build before this one gave 12 to 14 FPS in that place.
-
-If the game does not start, or stops where it did not before, say so. The earlier engine is kept as
-`kyty_emulator.previous.exe` next to the new one.
+This finds out where the time goes; it is not meant to be faster.
 
 ## B. God of War III, only if its folder is on the laptop again
 
