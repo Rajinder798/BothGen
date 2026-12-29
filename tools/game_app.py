@@ -226,10 +226,8 @@ class Builder:
         value = read_json(BUILDS[kind][1], {})
         built = isinstance(value, dict) and value.get("status") == BUILDS[kind][2]
         if kind == "ps5":
-            wanted = read_json(play_game.ROOT / "config/ps5-engine.json", {})
-            patches = [patch["sha256"] for patch in wanted.get("patches", ())]
-            return dict(built=play_game.PS5_ENGINE.is_file(), current=built and
-                        (value.get("revision"), value.get("patches")) == (wanted.get("revision"), patches))
+            wanted = play_game.ps5_identity(read_json(play_game.ROOT / "config/ps5-engine.json", {}))
+            return dict(built=play_game.PS5_ENGINE.is_file(), current=built and value.get("identity") == wanted)
         wanted = read_json(play_game.ROOT / "config/image-aliasing.json", {}).get("expected_tree")
         return dict(built=play_game.OWN_ENGINE.is_file(), current=built and value.get("patched_tree") == wanted)
 

@@ -6,6 +6,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -22,8 +23,9 @@ class Ps5EngineTests(unittest.TestCase):
         self.assertEqual(contract["cmake_options"]["KYTY_BUILD_LAUNCHER"], "OFF")
         self.assertEqual(play_game.PS5_ENGINE.parent, builder.BINARY)
         self.assertNotIn(play_game.PS5_ENGINE, play_game.ENGINES)
-        folders = {builder.SOURCE, builder.BINARY, builder.GLSLANG_SOURCE, builder.GLSLANG_BINARY, builder.EVIDENCE}
-        self.assertEqual(len(folders), 5)
+        folders = {builder.SOURCE, builder.BINARY, builder.BUILD, builder.GLSLANG_SOURCE, builder.GLSLANG_BINARY,
+                   builder.EVIDENCE}
+        self.assertEqual(len(folders), 6)
         self.assertTrue(all("shadps4" not in str(folder) and "aliasing" not in str(folder) for folder in folders))
         with mock.patch.object(builder.json, "loads", return_value={**contract, "revision": "main"}), \
                 self.assertRaisesRegex(ValueError, "pinned"):
@@ -60,6 +62,40 @@ class Ps5EngineTests(unittest.TestCase):
             (source / "a.txt").write_text("changed\n")
             with self.assertRaisesRegex(RuntimeError, "local changes"):
                 builder.fetch(source, item)
+
+    def test_only_the_needed_parts_of_the_compiler_are_kept(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            packed = root / "packed.tar.xz"
+            with tarfile.open(packed, "w:xz") as archive:
+                for name in ("top/bin/clang-cl.exe", "top/bin/clang.exe", "top/bin/lld-link.exe", "top/lib/clang/22/include/a.h",
+                             "top/lib/clang/22/lib/windows/clang_rt.builtins-x86_64.lib", "top/lib/LLVMCore.lib"):
+                    (root / "file").write_text(name)
+                    archive.add(root / "file", name)
+            item = dict(name="LLVM", url=packed.as_uri(), sha256=builder.baseline.digest(packed))
+            with mock.patch.object(builder, "LLVM", root / "tools/llvm-1.2.3"):
+                with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                    builder.prepare_compiler({**item, "sha256": "0" * 64})
+                builder.prepare_compiler(item)
+                builder.prepare_compiler({**item, "url": "https://example.invalid/"})  # It is there already.
+                files = {path.relative_to(builder.LLVM).as_posix() for path in builder.LLVM.rglob("*") if path.is_file()}
+            self.assertEqual(files, {"bin/clang-cl.exe", "bin/lld-link.exe", "lib/clang/22/include/a.h",
+                                     "lib/clang/22/lib/windows/clang_rt.builtins-x86_64.lib"})
+            self.assertEqual([path.name for path in (root / "tools").iterdir() if path.name != "llvm-1.2.3.tar.xz.part"],
+                             ["llvm-1.2.3"])
+
+    def test_the_engine_in_use_stays_until_the_new_one_is_ready(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            build, output = Path(temporary) / "build", Path(temporary) / "output"
+            for folder, text in ((build, "new"), (output, "old")):
+                folder.mkdir()
+                (folder / "kyty_emulator.exe").write_text(text)
+            (build / "assets/sounds").mkdir(parents=True)
+            (build / "assets/sounds/a.wav").write_text("a")
+            with mock.patch.object(builder, "BUILD", build), mock.patch.object(builder, "BINARY", output):
+                builder.install()
+            self.assertEqual({path.relative_to(output).as_posix(): path.read_text() for path in output.rglob("*") if path.is_file()},
+                             {"kyty_emulator.exe": "new", "kyty_emulator.previous.exe": "old", "assets/sounds/a.wav": "a"})
 
     def test_patches_are_applied_once_and_nothing_else_is_accepted(self):
         with tempfile.TemporaryDirectory() as temporary:

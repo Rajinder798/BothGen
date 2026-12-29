@@ -35,13 +35,24 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def download(url, destination, expected_hash):
+def copy(response, target, progress):
+    """Lines like Ninja's own, which the app shows as steps."""
+    total, done, shown = int(response.headers.get("Content-Length") or 0) >> 20, 0, 0
+    while chunk := response.read(1 << 20):
+        target.write(chunk)
+        done += len(chunk)
+        if progress and total and (done >> 20) >= shown + 10:
+            shown = done >> 20
+            print(f"[{shown}/{total}] MB downloaded", flush=True)
+
+
+def download(url, destination, expected_hash, progress=False):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.exists():
         partial = destination.with_suffix(destination.suffix + ".part")
         print(f"Downloading {url}", flush=True)
         with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as target:
-            shutil.copyfileobj(response, target)
+            copy(response, target, progress)
         if digest(partial) != expected_hash:
             raise RuntimeError(f"SHA-256 mismatch: {partial}")
         partial.replace(destination)

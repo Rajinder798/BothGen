@@ -6,13 +6,19 @@
 
 It stays a separate program in its own folders under build/upstream. Its
 command-line engine is built without its Qt window, after a small shader compiler
-that its build needs. Running this again continues an interrupted download or build.
+that its build needs. It is built as the fork builds its releases: with the LLVM version
+that made the fork's recorded profile of Astro Bot, so the code that game uses most is fast.
+Running this again continues an interrupted download or build. The engine that is there
+stays until the new one starts.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
+import re
 import shutil
+import tarfile
 
 from build_aliasing_engine import remove_tree
 import play_game
@@ -21,6 +27,10 @@ import upstream_baseline as baseline
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "build/upstream/kytyps5"
 BINARY = ROOT / "build/upstream/windows-x64-ps5"
+BUILD = ROOT / "build/upstream/windows-x64-ps5-build"
+LLVM = ROOT / "build/tools/llvm-22.1.3"
+LLVM_FILES = re.compile(r"[^/]+/(bin/(?:clang-cl|lld-link|llvm-lib|llvm-mt|llvm-rc)\.exe|"
+                        r"lib/clang/22/(?:include/.+|lib/windows/clang_rt\.builtins-x86_64\.lib))")
 GLSLANG_SOURCE = ROOT / "build/upstream/glslang"
 GLSLANG_BINARY = ROOT / "build/upstream/windows-x64-glslang"
 EVIDENCE = ROOT / "build/upstream/ps5-evidence"
@@ -71,6 +81,44 @@ def apply_patches(source, patches):
             raise RuntimeError(f"{path.name} did not give the expected source")
 
 
+def prepare_compiler(item):
+    """The parts of the LLVM release that the build uses. The archive goes once they are unpacked."""
+    if (LLVM / "bin/clang-cl.exe").is_file():
+        return
+    archive, partial = LLVM.with_name(LLVM.name + ".tar.xz"), LLVM.with_name(LLVM.name + ".part")
+    baseline.download(item["url"], archive, item["sha256"], progress=True)
+    if partial.exists():
+        remove_tree(partial)
+    print(f"Unpacking {item['name']}...", flush=True)
+    with tarfile.open(archive, "r:xz") as source:
+        for member in source:
+            match = LLVM_FILES.fullmatch(member.name)
+            if match and member.isfile():
+                member.name = match[1]
+                source.extract(member, partial, filter="data")
+    os.replace(partial, LLVM)
+    archive.unlink()
+
+
+def link_source(path):
+    """The profile knows functions by the path they were compiled from, so the source is also given that path."""
+    if not path.exists():
+        baseline.command("cmd", "/c", "mklink", "/J", str(path).replace("/", "\\"), SOURCE)
+    if not os.path.samefile(path, SOURCE):
+        raise RuntimeError(f"{path} is something else on this PC. Move it away and build again.")
+
+
+def install():
+    """Replace the engine that is in use only now that the new one is known to start."""
+    BINARY.mkdir(parents=True, exist_ok=True)
+    if (BINARY / "kyty_emulator.exe").exists():
+        os.replace(BINARY / "kyty_emulator.exe", BINARY / "kyty_emulator.previous.exe")
+    for path in (*BUILD.glob("*.dll"), BUILD / "kyty_emulator.exe"):
+        shutil.copy2(path, BINARY / path.name)
+    if (BUILD / "assets").is_dir():
+        shutil.copytree(BUILD / "assets", BINARY / "assets", dirs_exist_ok=True)
+
+
 def copy_presets(pattern, output=None):
     """The engine's own settings, some of them per game, that play_game.py gives it. Files of an older
     version must not stay."""
@@ -107,25 +155,34 @@ def main():
     EVIDENCE.mkdir(parents=True, exist_ok=True)
     report = dict(status="preparing", engine=contract["name"], repository=contract["repository"],
                   revision=contract["revision"], patches=[patch["sha256"] for patch in contract["patches"]],
-                  game_tested=False, redistribution_approved=False)
+                  identity=play_game.ps5_identity(contract), game_tested=False, redistribution_approved=False)
     try:
         fetch(SOURCE, contract)
         fetch(GLSLANG_SOURCE, contract["shader_compiler"])
         report["tools"] = {name: baseline.command(name, "--version", capture=True).splitlines()[0]
                            for name in ("cmake", "ninja", "clang-cl", "git")}
         glslang = build_shader_compiler(args.jobs)
-        if not (BINARY / "build.ninja").exists():
+        prepare_compiler(contract["compiler"])
+        source = Path(contract["profile_source_path"])
+        link_source(source)
+        if not (BUILD / "build.ninja").exists():
             # An interrupted configure can leave this dependency patched but not marked as done.
-            for leftover in (BINARY / "_deps").glob("zarchive_source-*"):
+            for leftover in (BUILD / "_deps").glob("zarchive_source-*"):
                 remove_tree(leftover)
-        baseline.command("cmake", "-S", SOURCE, "-B", BINARY, *COMPILERS,
+        tools = {"C_COMPILER": "clang-cl", "CXX_COMPILER": "clang-cl", "LINKER": "lld-link", "AR": "llvm-lib"}
+        baseline.command("cmake", "-S", source.as_posix(), "-B", BUILD, "-G", "Ninja",
+                         *[f"-DCMAKE_{key}={(LLVM / 'bin' / name).as_posix()}.exe" for key, name in tools.items()],
+                         f"-DKYTY_PGO_USE={(source / contract['profile']).as_posix()}",
                          f"-DKYTY_GLSLANG_VALIDATOR={glslang.as_posix()}",
                          *[f"-D{key}={value}" for key, value in contract["cmake_options"].items()])
-        baseline.command("cmake", "--build", BINARY, "--target", "kyty_emulator", "--parallel", args.jobs)
-        executable = BINARY / "kyty_emulator.exe"
-        if "--game" not in baseline.command(executable, "--help", capture=True):
+        if "kyty-src19\\src\\emulator.cpp" not in (BUILD / "build.ninja").read_text(encoding="utf-8", errors="replace"):
+            raise RuntimeError("The build does not use the path that the profile was recorded from")
+        baseline.command("cmake", "--build", BUILD, "--target", "kyty_emulator", "--parallel", args.jobs)
+        if "--game" not in baseline.command(BUILD / "kyty_emulator.exe", "--help", capture=True):
             raise RuntimeError("The built PS5 engine does not start")
+        install()
         copy_presets(contract["presets"])
+        executable = BINARY / "kyty_emulator.exe"
         report.update(status="ps5_engine_built", executable_sha256=baseline.digest(executable))
         print(f"\nPS5 engine built: {executable}")
     except Exception as error:

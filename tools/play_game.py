@@ -20,6 +20,7 @@ import contextlib
 import ctypes
 from datetime import datetime, timezone
 import filecmp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -340,13 +341,19 @@ def engine_build():
         return None
 
 
+def ps5_identity(contract):
+    """What a PS5 engine is made from; a change means that a newer one can be built."""
+    parts = {key: contract.get(key) for key in ("revision", "patches", "cmake_options", "compiler", "profile")}
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
 def ps5_build():
     """The source version of the PS5 engine that is built, or None."""
     try:
         value = json.loads(PS5_BUILD.read_text(encoding="utf-8"))
         if value["status"] != "ps5_engine_built" or not PS5_ENGINE.is_file():
             return None
-        return "+".join([value["revision"], *(patch[:12] for patch in value.get("patches", ()))])
+        return f"{value['revision']}+{value['identity'][:12]}"
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -746,8 +753,8 @@ def ps5_frames(path):
 @contextlib.contextmanager
 def ps5_speed_test(work, settings):
     """Between every two ways the usual settings run, so each way is compared with what is next to it."""
-    test = json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8")) if (work / PS5_SPEED_TEST).is_file() else None
-    if not test:
+    test = json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8")) if (work / PS5_SPEED_TEST).is_file() else {}
+    if not test.get("ways"):
         yield {}
         return
     ways, stop = list(test["ways"].values()), threading.Event()
@@ -780,7 +787,9 @@ def ps5_speed_test(work, settings):
 def summarize_speed_test(work, log_path):
     if not (work / PS5_SPEED_TEST).is_file():
         return None
-    names = list(json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8"))["ways"])
+    names = list(json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8")).get("ways", ()))
+    if not names:
+        return None
     turns = [tuple(map(int, row)) for row in re.findall(
         r"Live: seq (\d+) applied at CP flip \d+ \(t_ms \d+, t_us (\d+), cp_busy_us (\d+)\)",
         log_path.read_text(encoding="utf-8", errors="replace"))]

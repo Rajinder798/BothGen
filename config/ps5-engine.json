@@ -25,7 +25,17 @@
     "KYTY_BUILD_LAUNCHER": "OFF",
     "KYTY_CP_DIAGNOSTICS": "OFF",
     "KYTY_MARCH": "x86-64-v3",
+    "KYTY_EMULATOR_IPO": "ON",
     "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
+  },
+  "profile": "tools/pgo/u59-int22-1.profdata",
+  "profile_source_path": "C:/kyty-src19",
+  "compiler": {
+    "name": "LLVM 22.1.3",
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.3/clang+llvm-22.1.3-x86_64-pc-windows-msvc.tar.xz",
+    "sha256": "f2d7d200f72c83880aa2c1c00f6b6a67d0ea607ea663dafbd0cb2db6e2819ed0",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "note": "The fork's recorded profile of Astro Bot can only be read by the LLVM version that made it. 862 MB to download, 217 MB kept."
   },
   "presets": "tools/u59-preset*.json",
   "shader_compiler": {

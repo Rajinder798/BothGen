@@ -23,7 +23,9 @@ project's own small patches to KytyPS5, under its licence; no other code from it
 ```
 
 The build needs an internet connection and the Visual Studio Build Tools that the PS4
-engine already uses. It does not need Qt. Each title has `build/play/<TITLE_ID>/` with
+engine already uses. It does not need Qt. It downloads LLVM 22.1.3 (862 MB, of which 217 MB stay in
+`build/tools`) and makes a link `C:\kyty-src19` to the engine's source, because the fork's profile only fits
+functions compiled from that path. Each title has `build/play/<TITLE_ID>/` with
 its saves, shader cache, `ps5-log.txt` with the engine's errors, `ps5-frames.csv` with each frame's time,
 `ps5-video-memory.txt` and `last-run.json`.
 
@@ -92,6 +94,12 @@ instead of 25 to 45. Sky Garden stayed at 11 to 15 FPS. In the one frame measure
 40 ms and waited 74 ms, so the processor side now holds the game back. The engine reports 700 to 900 write faults a
 frame, 50 to 80 microseconds each, 40 to 50 ms a frame over all threads. The fork's Astro Bot settings fix its
 write window at 64 KiB, which suits a fast PC; its notes say larger windows help PCs where such faults are slow.
+
+Sixth run, standing still in Sky Garden for 8 minutes while eight engine settings took turns, about four turns
+each: none gave more than about 5%; the best was a write window of 1 MiB. The thread that turns the game's
+drawing commands into Vulkan work was busy 100% of the time with about 4,600 draws a frame. So the engine is
+now built as the fork builds its releases, for speed: with LLVM 22.1.3, link-time optimisation and the fork's
+recorded profile of Astro Bot. This build has not been made or measured on the test laptop yet.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
