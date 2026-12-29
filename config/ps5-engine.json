@@ -1,16 +1,19 @@
 {
   "schema_version": 1,
   "description": "Third-party PS5 engine that the launcher starts as a separate program. Built from its public source; no code from it is copied into this repository. Not a release approval.",
-  "name": "KytyPS5",
-  "repository": "https://github.com/KytyPS5/KytyPS5.git",
-  "release_tag": "KytyPS5-2026-12-04-d3e3251",
-  "revision": "d3e325159e5ce6cdb580c6f6b360430489fd0cda",
+  "name": "KytyPS5, Jetsku's fork",
+  "repository": "https://github.com/Jetsku/KytyPS5.git",
+  "release_tag": "u59-windows-20261118-int22",
+  "revision": "dd9f9901dbafc5419a8f8e98b8bda0eb80492b2c",
   "license": "GPL-2.0 (LICENSE), with parts from Kyty under MIT (LICENSES/Kyty-MIT.txt)",
   "cmake_options": {
     "CMAKE_BUILD_TYPE": "Release",
     "KYTY_BUILD_LAUNCHER": "OFF",
+    "KYTY_CP_DIAGNOSTICS": "OFF",
+    "KYTY_MARCH": "x86-64-v3",
     "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
   },
+  "presets": "tools/u59-preset*.json",
   "shader_compiler": {
     "name": "glslang",
     "repository": "https://github.com/KhronosGroup/glslang.git",

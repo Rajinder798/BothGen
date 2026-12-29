@@ -29,6 +29,22 @@ class Ps5EngineTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "pinned"):
             builder.load_contract()
 
+    def test_the_engines_settings_go_next_to_it_and_old_ones_go(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = Path(temporary) / "source", Path(temporary) / "output"
+            (source / "tools").mkdir(parents=True)
+            output.mkdir()
+            (output / "u59-preset.PPSA00000.json").write_text("{}")
+            (output / "build.ninja").write_text("")
+            with mock.patch.object(builder, "SOURCE", source):
+                with self.assertRaisesRegex(RuntimeError, "settings are missing"):
+                    builder.copy_presets("tools/u59-preset*.json", output)
+                (source / "tools/u59-preset.json").write_text("{}")
+                (source / "tools/u59-preset.PPSA11111.json").write_text("{}")
+                builder.copy_presets(builder.load_contract()["presets"], output)
+            self.assertEqual({path.name for path in output.iterdir()},
+                             {"build.ninja", "u59-preset.json", "u59-preset.PPSA11111.json"})
+
     def test_fetch_resumes_and_refuses_changed_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
             origin, source = Path(temporary) / "origin", Path(temporary) / "source"

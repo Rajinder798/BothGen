@@ -247,6 +247,38 @@ class PlayGameTests(unittest.TestCase):
         self.assertFalse(second["log_found"])
         self.assertIn("--vblank-frequency", second["command"])
 
+    def test_ps5_settings_come_from_the_engine_then_the_game_then_the_player(self):
+        game, seen = play_game.inspect_game(self.ps5_game()), []
+        lazy = "KYTY_GUEST_BACKING_LAZY_COMMIT"
+
+        def runner(command, cwd):
+            seen.append({name: value for name, value in os.environ.items() if name.startswith("KYTY_")})
+            return SimpleNamespace(returncode=0)
+
+        def write(path, **values):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(values), encoding="utf-8")
+
+        folder = self.engine.parent
+        with mock.patch.dict(os.environ, {"KYTY_LEFT_OVER": "1"}):
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            write(folder / "u59-preset.json", KYTY_A="engine", KYTY_B="engine", KYTY_C="engine")
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            write(folder / "u59-preset.PPSA00000.json", KYTY_B="game", KYTY_C="game")
+            write(self.state / "PPSA00000/ps5-settings.json", KYTY_C="player", **{lazy: "0"})
+            _, report = play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            self.assertEqual(os.environ["KYTY_LEFT_OVER"], "1")
+            self.assertNotIn("KYTY_A", os.environ)
+            write(self.state / "PPSA00000/ps5-settings.json", PATH="x")
+            with self.assertRaisesRegex(play_game.PlayError, "may only hold KYTY_"):
+                play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        self.assertEqual(seen[0], {})
+        self.assertEqual((seen[1]["KYTY_B"], seen[1][lazy], seen[1]["KYTY_TITLE_PRESET"]), ("engine", "1", "none"))
+        self.assertEqual([seen[2][name] for name in ("KYTY_A", "KYTY_B", "KYTY_C", lazy, "KYTY_TITLE_PRESET")],
+                         ["engine", "game", "player", "0", "u59-preset.PPSA00000.json"])
+        self.assertEqual(report["settings"], seen[2])
+        self.assertEqual(len(seen), 3)
+
     def test_frame_generation_reaches_both_engines_and_nothing_else(self):
         layer = self.root / "framegen"
         layer.mkdir()

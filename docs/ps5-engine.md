@@ -9,7 +9,7 @@ through this launcher, so this is not a compatibility claim.
 | Metadata in `sce_sys` | Console | Engine |
 | --- | --- | --- |
 | `param.sfo` | PS4 | this project's shadPS4 builds |
-| `param.json` | PS5 | [KytyPS5](https://github.com/KytyPS5/KytyPS5), started as a separate program |
+| `param.json` | PS5 | [KytyPS5](https://github.com/KytyPS5/KytyPS5) in [Jetsku's fork](https://github.com/Jetsku/KytyPS5), started as a separate program |
 
 The two engines share no code, memory, saves or settings, which keeps the boundary in
 `docs/product-vision.md`. No KytyPS5 code is copied into this repository.
@@ -27,10 +27,24 @@ its saves, shader cache, `ps5-log.txt` and `last-run.json`.
 
 [Frame generation](frame-generation.md) is meant to work here too, and is not tested with this engine.
 
+## Settings
+
+The engine is set through `KYTY_` variables. The build puts the fork's own files next to
+`kyty_emulator.exe`, and each start applies, later ones winning:
+
+1. `u59-preset.json`, for every game
+2. two switches that take the console's memory as it is used, for PCs with 16 GB
+3. `u59-preset.<TITLE_ID>.json`, for this game
+4. `build/play/<TITLE_ID>/ps5-settings.json`, your own, in the same format
+
+`KYTY_` variables already set in Windows are ignored. `last-run.json` lists what was used.
+
 ## Sources and licence
 
-`config/ps5-engine.json` pins KytyPS5 release `KytyPS5-2026-12-04-d3e3251`. It is
-GPL-2.0, based on Kyty by InoriRus (MIT). The build also makes a glslang with the SPIR-V
+`config/ps5-engine.json` pins `u59-windows-20261118-int22` of Jetsku's fork of KytyPS5. It is
+GPL-2.0, based on KytyPS5 and on Kyty by InoriRus (MIT). The fork has settings for Astro Bot,
+NVIDIA cards and small processors; the KytyPS5 version pinned before it is reported to stop
+before that game's title screen. The fork needs a processor with AVX2. The build also makes a glslang with the SPIR-V
 optimizer, because the copy in the PS4 engine build has none. Nothing here is approved
 for redistribution; a release would need the same licence and source review as the PS4
 engine.
@@ -44,6 +58,8 @@ in this repository.
 
 ## Checked so far
 
-The launcher's detection and the build recipe have host tests. All 39 KytyPS5 shaders
-compile with the glslang built here, and its CMake configuration succeeds twice in a row
-on Linux. The Windows build and PS5 games are untested.
+The launcher's detection, its settings and the build recipe have host tests. The fork has
+not been compiled with this recipe yet, on Linux or Windows, and no PS5 game has been run.
+
+The main risk on the test laptop is its 4 GB graphics card. The fork's notes measured about
+6.3 GB for Astro Bot on a larger card, so it may be slow or run out of graphics memory.

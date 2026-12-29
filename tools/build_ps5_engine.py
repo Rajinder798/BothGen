@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # See LICENSE in the project root for the full license text.
 
-"""Build the pinned third-party PS5 engine (KytyPS5) from its public source.
+"""Build the pinned third-party PS5 engine (a fork of KytyPS5) from its public source.
 
 It stays a separate program in its own folders under build/upstream. Its
 command-line engine is built without its Qt window, after a small shader compiler
@@ -15,6 +15,7 @@ import platform
 import shutil
 
 from build_aliasing_engine import remove_tree
+import play_game
 import upstream_baseline as baseline
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,19 @@ def fetch(source, item):
         raise RuntimeError(f"{source.name} is not at the pinned revision")
     if baseline.command("git", "status", "--porcelain", cwd=source, capture=True):
         raise RuntimeError(f"{source.name} has local changes; refusing to build it as the pinned version")
+
+
+def copy_presets(pattern, output=None):
+    """The engine's own settings, some of them per game, that play_game.py gives it. Files of an older
+    version must not stay."""
+    output = output or BINARY
+    found = sorted(SOURCE.glob(pattern))
+    if not any(path.name == play_game.PS5_PRESET for path in found):
+        raise RuntimeError(f"The PS5 engine's settings are missing: {pattern}")
+    for old in output.glob(Path(pattern).name):
+        old.unlink()
+    for path in found:
+        shutil.copyfile(path, output / path.name)
 
 
 def build_shader_compiler(jobs):
@@ -91,6 +105,7 @@ def main():
         executable = BINARY / "kyty_emulator.exe"
         if "--game" not in baseline.command(executable, "--help", capture=True):
             raise RuntimeError("The built PS5 engine does not start")
+        copy_presets(contract["presets"])
         report.update(status="ps5_engine_built", executable_sha256=baseline.digest(executable))
         print(f"\nPS5 engine built: {executable}")
     except Exception as error:
