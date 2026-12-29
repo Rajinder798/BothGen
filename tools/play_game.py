@@ -29,6 +29,7 @@ import struct
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ElementTree
 
@@ -88,6 +89,8 @@ PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_T
 # Changes to one version of a game in memory, for the same cards. The game's files stay as they are.
 PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
+# For development: ways to set the engine that take turns while the game runs, to find the fastest.
+PS5_SPEED_TEST, PS5_LIVE = "ps5-speed-test.json", "ps5-live.txt"
 
 BASE_CONFIG = {
     "General": {"show_fps_counter": True},
@@ -730,14 +733,80 @@ def play(game, engine, state, fullscreen=False, reset=False, fps=None, runner=su
     return finish(work, report)
 
 
-def ps5_frame_rate(path):
-    """The same totals as frame_rate(), from the engine's list of when each frame came and how long it took."""
-    windows, freezes, first = {}, [], None
+def ps5_frames(path):
+    """When each frame came and how long it took, in microseconds."""
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else ():
         try:
             at, took = map(int, line.split(","))
         except ValueError:
             continue  # A run that stops at once can leave half a line.
+        yield at, took
+
+
+@contextlib.contextmanager
+def ps5_speed_test(work, settings):
+    """Between every two ways the usual settings run, so each way is compared with what is next to it."""
+    test = json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8")) if (work / PS5_SPEED_TEST).is_file() else None
+    if not test:
+        yield {}
+        return
+    ways, stop = list(test["ways"].values()), threading.Event()
+    names = sorted({name for way in ways for name in way})
+    if not all(re.fullmatch(r"KYTY_[A-Z0-9_]+", name) for name in names):
+        raise PlayError(f"{PS5_SPEED_TEST} may only hold KYTY_ settings.")
+
+    def write(number):
+        way = ways[number // 2 % len(ways)] if number % 2 else {}
+        lines = [f"{name}={way.get(name, settings.get(name) or '')}" for name in names]
+        with contextlib.suppress(OSError):  # The engine may be reading it; the next turn comes soon.
+            (work / PS5_LIVE).write_text("\n".join([*lines, f"KYTY_LIVE_SEQ={number}", ""]), encoding="ascii")
+
+    def turns():
+        number = 0
+        while not stop.wait(test["seconds"]):
+            number += 1
+            write(number)
+
+    write(0)
+    thread = threading.Thread(target=turns, daemon=True)
+    thread.start()
+    try:
+        yield dict(KYTY_LIVE_FILE=str(work / PS5_LIVE))
+    finally:
+        stop.set()
+        thread.join()
+
+
+def summarize_speed_test(work, log_path):
+    if not (work / PS5_SPEED_TEST).is_file():
+        return None
+    names = list(json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8"))["ways"])
+    turns = [tuple(map(int, row)) for row in re.findall(
+        r"Live: seq (\d+) applied at CP flip \d+ \(t_ms \d+, t_us (\d+), cp_busy_us (\d+)\)",
+        log_path.read_text(encoding="utf-8", errors="replace"))]
+    frames, rates = list(ps5_frames(work / PS5_FRAMES)), {}
+    for (number, start, busy), (_, end, busy_after) in zip(turns, turns[1:]):
+        # The first second still shows work from before. A turn with a freeze says nothing about the way.
+        took = [value for at, value in frames if start + 1_000_000 + value <= at <= end]
+        if len(took) >= 10 and max(took) < 500_000:
+            rates[number] = 1e6 * len(took) / sum(took), (busy_after - busy) / (end - start)
+    result = {}
+    for index, name in enumerate(names):
+        pairs = [(rates[number], (rates[number - 1][0] + rates[number + 1][0]) / 2) for number in rates
+                 if number % 2 and number // 2 % len(names) == index and {number - 1, number + 1} <= rates.keys()]
+        if pairs:
+            gains = [100 * (rate / usual - 1) for (rate, _), usual in pairs]
+            result[name] = dict(turns=len(pairs), gain_percent=round(statistics.median(gains), 1),
+                                every_gain=[round(gain, 1) for gain in gains],
+                                usual_fps=round(statistics.mean(usual for _, usual in pairs), 1),
+                                engine_thread_busy_percent=round(100 * statistics.mean(busy for (_, busy), _ in pairs)))
+    return result
+
+
+def ps5_frame_rate(path):
+    """The same totals as frame_rate(), from the engine's own list."""
+    windows, freezes, first = {}, [], None
+    for at, took in ps5_frames(path):
         first = at - took if first is None else first
         second = (at - first) // 1_000_000
         windows.setdefault(second // 10, []).append(took / 1000)
@@ -841,14 +910,15 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
     for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):
         (work / name).unlink(missing_ok=True)
     settings, free = ps5_settings(engine, game["title_id"], work), memory()
-    with record_gpu(work / GPU_LOG), environment(settings), frame_generation(work, extra_frames), \
-            log.open("wb") as output:
+    with record_gpu(work / GPU_LOG), ps5_speed_test(work, settings) as live, environment({**settings, **live}), \
+            frame_generation(work, extra_frames), log.open("wb") as output:
         code = runner(command, cwd=work, stdout=output, stderr=subprocess.STDOUT).returncode
     report = dict(schema_version=1, game=game, engine=str(engine), profile="ps5", command=command, started_at=started,
                   build=ps5_build(), memory_before=free, settings={k: v for k, v in settings.items() if v is not None},
                   frame_generation=summarize_frame_generation(work, extra_frames),
                   seconds=round(time.monotonic() - began, 1), exit_code=code & 0xFFFFFFFF,
-                  crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG), **summarize_ps5(log))
+                  crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG), speed_test=summarize_speed_test(work, log),
+                  **summarize_ps5(log))
     return finish(work, report)
 
 

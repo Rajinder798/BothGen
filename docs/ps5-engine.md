@@ -85,7 +85,17 @@ changes the size tables in memory through the engine's `--game-patch`; the game'
 also doubles five command buffers, which the engine does by itself only for version 01.018.000. The game's
 program holds the expected bytes at every place; a fourth run
 of 386 seconds did not use the patch, because an app window from before the update was still running. The app
-now notices that. The patch itself has not been run yet.
+now notices that.
+
+Fifth run, about 5 minutes, with the patch: the picture was made at 1280x720 and the opening ran at 50 to 57 FPS
+instead of 25 to 45. Sky Garden stayed at 11 to 15 FPS. In the one frame measured there the graphics card worked
+40 ms and waited 74 ms, so the processor side now holds the game back. The engine reports 700 to 900 write faults a
+frame, 50 to 80 microseconds each, 40 to 50 ms a frame over all threads. The fork's Astro Bot settings fix its
+write window at 64 KiB, which suits a fast PC; its notes say larger windows help PCs where such faults are slow.
+
+To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
+{"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
+`last-run.json` lists the median gain of each.
 
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
 The fork's notes measured about 6.3 GB for this

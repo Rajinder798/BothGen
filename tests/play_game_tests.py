@@ -291,6 +291,39 @@ class PlayGameTests(unittest.TestCase):
         self.assertEqual(report["settings"], seen[2])
         self.assertEqual(len(seen), 3)
 
+    def test_ps5_speed_test_compares_each_way_with_its_neighbours(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        ways = {"fast": {"KYTY_A": "2"}, "slow": {"KYTY_B": "1"}}
+        (work / "ps5-speed-test.json").write_text(json.dumps(dict(seconds=0.02, ways=ways)))
+        (work / "ps5-settings.json").write_text(json.dumps(dict(KYTY_A="1")))
+        seen = []
+
+        def runner(command, cwd, stdout, stderr):
+            live = Path(os.environ["KYTY_LIVE_FILE"])
+            while len(seen) < 5:
+                text = live.read_text()
+                if text.endswith("\n") and text not in seen:
+                    seen.append(text)
+            frames, now = [], 0
+            for number, took in enumerate((20_000, 10_000, 20_000, 40_000, 20_000, 10_000)):
+                stdout.write(f"Live: seq {number} applied at CP flip 5 (t_ms 1, t_us {now}, cp_busy_us {now // 2}): x\n".encode())
+                for _ in range(8_000_000 // took):
+                    now += took
+                    frames.append(f"{now},{took}")
+            (cwd / "ps5-frames.csv").write_text("\n".join(frames))
+            return SimpleNamespace(returncode=0)
+
+        _, report = play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        settings = [dict(line.split("=") for line in text.split()) for text in seen]
+        by_turn = {int(item["KYTY_LIVE_SEQ"]) % 4: (item["KYTY_A"], item["KYTY_B"]) for item in settings}
+        self.assertTrue(by_turn.items() <= {0: ("1", ""), 1: ("2", ""), 2: ("1", ""), 3: ("1", "1")}.items())
+        self.assertNotIn("KYTY_LIVE_FILE", os.environ)
+        result = report["speed_test"]
+        self.assertEqual({name: (row["gain_percent"], row["usual_fps"]) for name, row in result.items()},
+                         {"fast": (100.0, 50.0), "slow": (-50.0, 50.0)})
+        self.assertEqual(result["slow"]["engine_thread_busy_percent"], 50)
+
     def test_ps5_patches_are_for_one_version_and_small_cards(self):
         game, seen = play_game.inspect_game(self.ps5_game()), []
 
