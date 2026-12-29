@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "description": "Third-party PS5 engine that the launcher starts as a separate program. Built from its public source; no code from it is copied into this repository. Not a release approval.",
+  "name": "KytyPS5",
+  "repository": "https://github.com/KytyPS5/KytyPS5.git",
+  "release_tag": "KytyPS5-2026-12-04-d3e3251",
+  "revision": "d3e325159e5ce6cdb580c6f6b360430489fd0cda",
+  "license": "GPL-2.0 (LICENSE), with parts from Kyty under MIT (LICENSES/Kyty-MIT.txt)",
+  "cmake_options": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "KYTY_BUILD_LAUNCHER": "OFF",
+    "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
+  },
+  "shader_compiler": {
+    "name": "glslang",
+    "repository": "https://github.com/KhronosGroup/glslang.git",
+    "revision": "ba1640446f3826a518721d1f083f3a8cca1120c3",
+    "note": "Build tool only. The copy in the PS4 engine build has no optimizer, which KytyPS5 needs."
+  }
+}
