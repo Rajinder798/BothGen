@@ -1,0 +1,120 @@
+/* SPDX-FileCopyrightText: 2026 Rajinder Singh */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+:root {
+  --slate: #1c2733;
+  --raised: #2a3847;
+  --line: #44566a;
+  --text: #edf2f6;
+  --soft: #b3c1ce;
+  --amber: #f0b93a;
+  --drop: #ff8a5c;
+  color-scheme: dark;
+  font: 16px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  background: var(--slate);
+  color: var(--text);
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { height: 100vh; min-height: 540px; display: grid; grid-template-rows: auto 1fr auto auto; overflow-x: hidden; }
+
+h1, h2, .play { font-family: Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif; font-weight: 600; }
+h1 { font-size: clamp(2.25rem, 5vw, 5rem); font-stretch: 80%; line-height: 1; text-wrap: balance;
+  text-shadow: 0 2px 18px rgb(28 39 51 / .7); }
+h2 { font-size: 1.25rem; line-height: 1.3; }
+
+/* The chosen game's own artwork fills the window; everything else sits on it. */
+#art { position: fixed; inset: 0; z-index: -1; }
+#art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%;
+  animation: appear .45s ease-out; }
+@keyframes appear { from { opacity: 0; } }
+/* Only as much shade as the words need to stay readable on any artwork. */
+#art::after { content: ""; position: absolute; inset: 0;
+  background: linear-gradient(to top, var(--slate) 18%, rgb(28 39 51 / .8) 48%, rgb(28 39 51 / 0) 80%),
+    linear-gradient(to right, rgb(28 39 51 / .6), rgb(28 39 51 / 0) 60%); }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+header { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; padding: 1.25rem 3rem 0; }
+#clock, #last { background: rgb(28 39 51 / .78); border-radius: 4px; }
+#clock { font-size: 1.125rem; padding: .5rem .875rem; }
+#game { display: grid; grid-template-columns: 1fr minmax(20rem, 27rem); gap: 3rem; align-items: end; padding: 0 3rem 1.25rem; }
+#facts { margin-top: .75rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.5rem; align-items: center; }
+#status { margin-top: .75rem; max-width: 70ch; min-height: 1.5rem; }
+.problem { color: var(--drop); }
+
+button { font: inherit; color: var(--text); background: rgb(42 56 71 / .9); border: 1px solid var(--line);
+  border-radius: 4px; padding: .55rem 1rem; cursor: pointer; }
+button:hover:enabled { background: var(--line); }
+button.play { background: var(--amber); border-color: var(--amber); color: #1c2733; }
+button.play:hover:enabled { background: #ffd064; border-color: #ffd064; }
+#play { font-size: 1.5rem; line-height: 1.2; padding: .7rem 2.75rem; margin-right: .5rem; }
+button:disabled { cursor: default; opacity: .55; }
+:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+
+#last { padding: 1rem 1.25rem; }
+#last-facts { color: var(--soft); }
+#trace { margin-top: .75rem; }
+#trace svg { display: block; width: 100%; height: 72px; overflow: visible; }
+#trace .cap { stroke: var(--line); stroke-dasharray: 3 5; vector-effect: non-scaling-stroke; }
+#trace .area { fill: rgb(240 185 58 / .22); }
+#trace .average { fill: none; stroke: var(--amber); stroke-width: 2; vector-effect: non-scaling-stroke; }
+#trace .freeze { stroke: var(--drop); stroke-width: 3; vector-effect: non-scaling-stroke; }
+.scale { display: flex; justify-content: space-between; color: var(--soft); font-size: .875rem; }
+
+#shelf { display: flex; gap: 1rem; align-items: flex-end; height: 212px; padding: 0 3rem 14px; overflow-x: auto; }
+#shelf .game, #shelf .add { flex: none; width: 128px; height: 128px; border-radius: 10px; }
+#shelf .game { padding: 0; overflow: hidden; border: 0; background: var(--raised); line-height: 1.25; }
+#shelf .game img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#shelf .game[aria-current=true] { width: 176px; height: 176px; box-shadow: 0 0 0 4px var(--slate), 0 0 0 8px var(--amber); }
+#shelf .add { background: rgb(42 56 71 / .7); }
+#shelf p { flex: none; max-width: 34ch; font-size: .875rem; line-height: 1.35; }
+#hints { padding: .375rem 3rem 1rem; color: var(--soft); font-size: .9375rem; }
+
+#empty { align-self: center; justify-self: center; max-width: 34rem; padding: 2rem; }
+#empty p { margin: 1rem 0 1.5rem; }
+#shelf p { flex: none; max-width: 34ch; margin-left: 1rem; font-size: .875rem; line-height: 1.35; }
+
+dialog { margin: auto; width: min(32rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); border: 1px solid var(--line);
+  border-radius: 8px; padding: 1.5rem; background: var(--raised); color: var(--text); }
+dialog::backdrop { background: rgb(14 20 27 / .7); }
+dialog h2 { font-size: 1.5rem; margin-bottom: 1rem; }
+dialog p { color: var(--soft); }
+.row { display: flex; justify-content: space-between; align-items: center; }
+fieldset { border: 0; padding: 0; margin-top: 1.25rem; }
+legend { padding: 0; font-weight: 600; margin-bottom: .25rem; }
+fieldset label { display: block; padding: .2rem 0; }
+input { accent-color: var(--amber); width: 1.1rem; height: 1.1rem; vertical-align: -.15rem; margin-right: .4rem; }
+.folder { margin-top: 1.25rem; font-size: .875rem; overflow-wrap: anywhere; }
+.buttons { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1.5rem; }
+#remove { margin-right: auto; }
+#controls, #sessions { width: min(46rem, calc(100vw - 2rem)); }
+.keys { display: block; margin-top: .75rem; }
+.keys tbody { display: block; columns: 2 18rem; column-gap: 2.5rem; }
+.keys tr { display: flex; justify-content: space-between; break-inside: avoid; border-top: 1px solid var(--line); }
+td { padding: .3rem 0; }
+.keys td:last-child button { font-weight: 600; padding: .1rem .625rem; min-width: 3.5rem; }
+.keys .waiting:enabled { background: var(--amber); border-color: var(--amber); color: #1c2733; }
+#reset-keys { margin-right: auto; }
+.sessions { width: 100%; border-collapse: collapse; }
+.sessions th { text-align: left; font-weight: 600; padding: 0 .75rem .375rem 0; }
+.sessions :is(th, td):not(:nth-child(3)) { white-space: nowrap; }
+.sessions td { padding: .375rem .75rem .375rem 0; border-top: 1px solid var(--line); }
+.sessions :is(th, td):nth-child(n + 4) { text-align: right; font-variant-numeric: tabular-nums; }
+.list { list-style: none; padding: 0; margin-top: 1rem; }
+.list li { display: flex; align-items: center; gap: 1rem; padding: .5rem 0; border-top: 1px solid var(--line); }
+.list li > :first-child { flex: 1; }
+.list small { display: block; color: var(--soft); font-size: .875rem; }
+progress { width: 100%; height: .5rem; margin-top: .375rem; accent-color: var(--amber); }
+dialog .note { margin-top: 1rem; color: var(--text); min-height: 1.5rem; }
+#sessions-button { margin-top: .75rem; padding: .3rem .75rem; font-size: .9375rem; }
+
+@media (max-width: 960px), (max-height: 640px) {
+  #game { grid-template-columns: 1fr; gap: 1rem; }
+  #trace { display: none; }
+}
+@media (max-width: 640px), (max-height: 640px) {
+  header, #game, #shelf, #hints { padding-left: 1.5rem; padding-right: 1.5rem; }
+  #shelf { height: 152px; }
+  #shelf .game, #shelf .add { width: 88px; height: 88px; }
+  #shelf .game[aria-current=true] { width: 120px; height: 120px; }
+}

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 Rajinder Singh -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ps4-runtime</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="art" aria-hidden="true"></div>
+<header><span id="clock"></span><button id="engines-button">Engines</button><button id="full-screen">Full screen</button></header>
+<main id="game" hidden>
+  <div class="front">
+    <h1 id="title"></h1>
+    <p id="facts"></p>
+    <div class="actions">
+      <button id="play" class="play"></button>
+      <button id="settings-button">Settings</button>
+      <button id="controls-button">Keyboard</button>
+      <button id="saves-button">Saves</button>
+      <button id="screenshots-button">Screenshots</button>
+    </div>
+    <p id="status" role="status"></p>
+  </div>
+  <section id="last" aria-labelledby="last-title">
+    <h2 id="last-title"></h2>
+    <p id="last-facts"></p>
+    <div id="trace"></div>
+    <button id="sessions-button">All sessions</button>
+  </section>
+</main>
+<main id="empty" hidden>
+  <h1>Add your first game</h1>
+  <p>Choose the folder of a PS4 or PS5 game that you dumped from your own console. It has a file named eboot.bin in it.</p>
+  <button class="play add">Add a game</button>
+  <p id="empty-problem" class="problem" role="status"></p>
+</main>
+<nav id="shelf" aria-label="Your games"></nav>
+<footer id="hints"></footer>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Settings</h2>
+    <label class="row"><span>Full screen</span><input type="checkbox" name="fullscreen"></label>
+    <label class="row"><span>Frame generation</span><input type="checkbox" name="extra" aria-describedby="extra-note"></label>
+    <p id="extra-note">Shows an extra picture between every two of the game, so it looks smoother. Use it at 60 FPS on a screen of 120 Hz or more. The sign at the top left of the game counts all pictures; the one at the top right counts only the game's own.</p>
+    <fieldset id="fps-choice"><legend>Frame rate</legend>
+      <label><input type="radio" name="fps" value=""> Automatic</label>
+      <label><input type="radio" name="fps" value="60"> 60 FPS</label>
+      <label><input type="radio" name="fps" value="120"> 120 FPS</label>
+    </fieldset>
+    <fieldset id="engine-choice"><legend>Engine</legend><div id="engines"></div>
+      <p>Automatic is right for playing. Choose one only to compare them.</p>
+    </fieldset>
+    <p class="folder" id="folder"></p>
+    <div class="buttons">
+      <button type="button" id="remove">Remove from list</button>
+      <button value="cancel">Cancel</button>
+      <button value="save" class="play">Save</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="controls" aria-labelledby="controls-title">
+  <form method="dialog">
+    <h2 id="controls-title">Keyboard</h2>
+    <p id="controls-note"></p>
+    <table class="keys"><tbody id="keys"></tbody></table>
+    <p class="note" id="controls-result" role="status"></p>
+    <div class="buttons">
+      <button type="button" id="reset-keys">Reset keys</button>
+      <button class="play">Close</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="saves" aria-labelledby="saves-title">
+  <form method="dialog">
+    <h2 id="saves-title">Saves</h2>
+    <p>The app copies your saves before every session if they have changed. Restoring a copy first copies the saves you have now, so you can go back.</p>
+    <ul id="copies" class="list"></ul>
+    <p class="note" id="saves-result" role="status"></p>
+    <div class="buttons"><button class="play">Close</button></div>
+  </form>
+</dialog>
+<dialog id="sessions" aria-labelledby="sessions-title">
+  <form method="dialog">
+    <h2 id="sessions-title">Sessions</h2>
+    <table class="sessions">
+      <thead><tr><th>Started</th><th>Played</th><th>Engine</th><th>FPS</th><th>Shown</th><th>Slowest</th><th>Freezes</th></tr></thead>
+      <tbody id="session-rows"></tbody>
+    </table>
+    <div class="buttons"><button class="play">Close</button></div>
+  </form>
+</dialog>
+<dialog id="engine-list" aria-labelledby="engine-list-title">
+  <form method="dialog">
+    <h2 id="engine-list-title">Engines</h2>
+    <ul id="engine-rows" class="list"></ul>
+    <p class="note" id="engine-result" role="status"></p>
+    <div class="buttons"><button class="play">Close</button></div>
+  </form>
+</dialog>
+<script src="/app.js"></script>
+</body>
+</html>
