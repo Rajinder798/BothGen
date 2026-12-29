@@ -25,7 +25,7 @@ The intended architecture is a **compatibility layer with native guest CPU execu
 | Combined live research | One fixed original homebrew runs continuous input-driven graphics with guest audio, and normal user-initiated window close has been observed | Fully accepted interactive G4 homebrew or commercial-game playability |
 | Windows launch experience | Source-based fixture registration, repeat launches, local shortcuts, structured session logs, optional Settings window, and tested log/Mute-Half-Full preferences | Installable, redistributable, Python-free one-click supported-game product |
 | Release compliance | Narrow pinned dependency audits, patched research AAC replacement, and an offline-verifiable FFmpeg source input kit | Completed Windows dependency/license/source-material audit and approval to redistribute the engine |
-| PS5 | No PS5-specific runtime work is verified | PS5 loading, services, graphics, homebrew, or games |
+| PS5 | No PS5-specific runtime work is verified. The launcher can start a separate third-party engine; see [PS5 engine](docs/ps5-engine.md) | PS5 loading, services, graphics, homebrew, or games |
 
 **Important separation:** The standalone `ps4-runtime.exe` inspector/probe and the pinned, separately built shadPS4 research engine are **not the same integrated runtime**. Successful research-engine fixtures must not be described as general executable support in the standalone tool.
 
