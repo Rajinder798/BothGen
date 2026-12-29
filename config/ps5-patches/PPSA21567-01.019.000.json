@@ -116,6 +116,18 @@
           "on": "0F1F4000"
         }
       ]
+    },
+    {
+      "name": "Small effects fade out sooner",
+      "start": "off",
+      "note": "The game fades out effects that are very small on the screen. Leaving out one doubling halves the size it works with, so that begins at half the distance.",
+      "memory": [
+        {
+          "offset": "74A873C",
+          "off": "C5F258C9",
+          "on": "0F1F4000"
+        }
+      ]
     }
   ]
 }

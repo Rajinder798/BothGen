@@ -25,7 +25,10 @@ public:
         const double gap = Milliseconds{now - last}.count();
         const bool is_first = last == Clock::time_point{};
         last = now;
-        if (is_first || gap > LongestGap) {
+        // What counts as a stop depends on the game: 100 ms are one at 60 FPS, but not at 15.
+        const double longest =
+            average == 0.0 ? LongestSlowGap : std::clamp(average * 1.8, LongestGap, LongestSlowGap);
+        if (is_first || gap > longest) {
             // A pause or a loading screen says nothing about the frames that follow.
             average = 0.0;
             return false;
@@ -47,6 +50,7 @@ public:
 
 private:
     static constexpr double LongestGap = 70.0;
+    static constexpr double LongestSlowGap = 130.0; ///< Below about 8 FPS nothing looks like motion.
 
     double refresh_rate;
     double average{};

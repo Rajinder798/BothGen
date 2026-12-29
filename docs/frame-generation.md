@@ -16,7 +16,8 @@ In the app: **Settings**, **Frame generation**. It is kept per game. From a term
 - It adds a delay of about half a frame of the game plus the time to make a frame, about 10 ms at
   60 FPS. Without it, 120 FPS from the game itself is better where the PC can hold it.
 - Around fast things, and at the screen's edges, a made frame can be wrong for a moment. No frame
-  is made across a cut to another scene, or when the game stops for more than 70 ms.
+  is made across a cut to another scene, or when the game stops: for
+  more than 70 ms at 40 FPS and above, and up to 130 ms in a slower game.
 
 ## How it works
 
@@ -78,4 +79,6 @@ On Linux with a software graphics driver, 29 December 2026:
   through the launcher's own code.
 
 Not tested: full screen, how even the frames look on a real display, and the PS5 engine. That engine shows its picture with
-the same calls and formats, judged from its source; it has not run with the layer.
+the same calls and formats, and its changes to sparse memory go through the layer's lock, judged from its source; it
+has not run with the layer. In a slow game the engine's own lock is held while a frame waits its turn, so uneven frames
+may cost speed there.

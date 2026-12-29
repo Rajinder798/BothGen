@@ -123,9 +123,9 @@ With less waiting the graphics card comes next. In a recorded frame of this leve
 12.5 ms for the 2,000 draws of the scene's surfaces, 12 ms of compute work and 4.5 ms for shadows, which are 1,840 of the
 4,730 draws and 7.4 of the 17 million triangles. The game's program has settings of its own for this, found by their
 names in its scene settings (`ShadowRatioCullingPixelCount`, `DirShadowCascadeCap`, and the choice of a model's detail by
-its size on the screen). Three more changes in the game's patch file use them, in memory only like the others: no
+its size on the screen). Four more changes in the game's patch file use them, in memory only like the others: no
 shadows narrower than 16 pixels of the shadow map, at most two shadow layers instead of three, and models as detailed
-as the lower picture size can show. They start switched off, because nobody has seen them in the game yet.
+as the lower picture size can show. The fourth lets very small effects fade out sooner. They start switched off, because nobody has seen them in the game yet.
 `research/ps5/switch-game-changes.patch` lets `KYTY_GAME_MODS_OFF` switch such changes while the game runs: a number with
 a bit for each change that is off, 1 for the first. Without a bit for them the first two are always on.
 
