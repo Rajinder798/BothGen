@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Rajinder Singh
+// SPDX-License-Identifier: GPL-2.0-or-later
+// See LICENSE in the project root for the full license text.
+#version 450
+
+// Replaces each motion by the one its surroundings agree on most, which removes single wrong ones.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D rough;
+layout(binding = 3, rgba16f) uniform writeonly image2D smooth_motion;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = imageSize(smooth_motion);
+    if (any(greaterThanEqual(at, size))) {
+        return;
+    }
+    vec3 near[9];
+    for (int i = 0; i < 9; ++i) {
+        near[i] = texelFetch(rough, clamp(at + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), size - 1), 0).xyz;
+    }
+    vec3 best = near[4];
+    float lowest = 1e9;
+    for (int i = 0; i < 9; ++i) {
+        float sum = 0.0;
+        for (int k = 0; k < 9; ++k) {
+            // A motion that fits its own place badly has less say.
+            sum += distance(near[i].xy, near[k].xy) / (0.01 + near[k].z);
+        }
+        sum *= i == 4 ? 0.8 : 1.0;
+        if (sum < lowest) {
+            lowest = sum;
+            best = near[i];
+        }
+    }
+    imageStore(smooth_motion, at, vec4(best, 0.0));
+}
