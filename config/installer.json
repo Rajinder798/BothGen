@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "version": "0.4.0",
+  "python": {
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
+    "sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964",
+    "checked": "sigstore signature of hugo@python.org, 29 December 2026"
+  }
+}
