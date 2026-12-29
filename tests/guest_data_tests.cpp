@@ -11,7 +11,9 @@
 #include "guest_data.h"
 #include "repeated_work.h"
 
-using namespace VideoCore::GuestData;
+namespace GuestData = VideoCore::GuestData;
+using GuestData::ReuseCheck;
+using GuestData::WrittenRange;
 
 static void check(bool ok, const char* what) {
     if (!ok) {
@@ -68,11 +70,11 @@ static void model() {
     int reused = 0;
     for (int step = 0; step < 400000; ++step) {
         const std::uint64_t at = random() % memory.size();
-        const std::uint64_t now = epoch.load();
+        const std::uint64_t now = GuestData::epoch.load();
         switch (random() % 40) {
         case 0:
             memory[at] = static_cast<std::uint32_t>(random());
-            MayChange();
+            GuestData::MayChange();
             break;
         case 1:
             memory[at] = static_cast<std::uint32_t>(random());
