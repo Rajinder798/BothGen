@@ -1,0 +1,85 @@
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index 48d0c1b8..e2e126d4 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -32,6 +32,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ #include <vector>
+ #include <vulkan/vk_platform.h>
+ 
+@@ -211,6 +212,58 @@ static void ToggleDesktopFullscreen() {
+ 	}
+ }
+ 
++#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
++// F12: what the window shows, as a PNG file under user/screenshots in the working directory. Copied from
++// the desktop, so it costs the renderer nothing; the file is written by a thread of its own.
++static void SaveScreenshot(SDL_Window* window) {
++	auto* hwnd = static_cast<HWND>(SDL_GetPointerProperty(
++	    SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
++	RECT  area {};
++	POINT origin {};
++	if (hwnd == nullptr || GetClientRect(hwnd, &area) == 0 || ClientToScreen(hwnd, &origin) == 0 ||
++	    area.right <= 0 || area.bottom <= 0) {
++		return;
++	}
++	const std::shared_ptr<SDL_Surface> surface(
++	    SDL_CreateSurface(area.right, area.bottom, SDL_PIXELFORMAT_XRGB8888), SDL_DestroySurface);
++	HDC     screen = GetDC(nullptr);
++	HDC     memory = CreateCompatibleDC(screen);
++	HBITMAP bitmap = CreateCompatibleBitmap(screen, area.right, area.bottom);
++	bool    copied = false;
++	if (surface != nullptr && surface->pitch == area.right * 4 && memory != nullptr && bitmap != nullptr) {
++		auto* const previous = SelectObject(memory, bitmap);
++		copied = BitBlt(memory, 0, 0, area.right, area.bottom, screen, origin.x, origin.y, SRCCOPY) != 0;
++		SelectObject(memory, previous);
++		BITMAPINFO info {};
++		info.bmiHeader.biSize     = sizeof(info.bmiHeader);
++		info.bmiHeader.biWidth    = area.right;
++		info.bmiHeader.biHeight   = -area.bottom; // top row first
++		info.bmiHeader.biPlanes   = 1;
++		info.bmiHeader.biBitCount = 32;
++		copied = copied && GetDIBits(screen, bitmap, 0, static_cast<UINT>(area.bottom), surface->pixels,
++		                             &info, DIB_RGB_COLORS) == area.bottom;
++	}
++	DeleteObject(bitmap);
++	DeleteDC(memory);
++	ReleaseDC(nullptr, screen);
++	if (!copied) {
++		std::fprintf(stderr, "Screenshot failed\n");
++		return;
++	}
++	SYSTEMTIME now {};
++	GetLocalTime(&now);
++	const auto name = fmt::format("{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}.png", now.wYear, now.wMonth, now.wDay,
++	                              now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
++	std::thread([surface, name] {
++		const std::filesystem::path folder = "user/screenshots";
++		std::error_code             error;
++		std::filesystem::create_directories(folder, error);
++		const bool saved = SDL_SavePNG(surface.get(), (folder / name).string().c_str());
++		std::fprintf(stderr, "Screenshot %s: %s\n", saved ? "saved" : "failed", name.c_str());
++	}).detach();
++}
++#endif
++
+ static void GameEventKeyboard(const EventKeyboard& key) {
+ 	static SDL_Keycode fullscreen_key = SDLK_UNKNOWN;
+ 
+@@ -559,6 +612,13 @@ void WindowContext::ProcessEvent(double time_s) {
+ 					Controller::CycleKeyboardPlayer();
+ 				}
+ 				return;
++#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
++			case SDLK_F12:
++				if (pressed) {
++					SaveScreenshot(g_window->window);
++				}
++				return;
++#endif
+ #if defined(__APPLE__)
+ 			case SDLK_P:
+ 				if ((event->key.mod & SDL_KMOD_GUI) == 0) {

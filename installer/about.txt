@@ -1,4 +1,4 @@
-ps4-runtime
+BothGen
 
 A test build for the owner's own computer. Do not share it: the check of the
 licences of everything inside is not finished.
@@ -6,7 +6,7 @@ licences of everything inside is not finished.
 What is inside
   tools    The app (GPL-2.0-or-later, see LICENSE.txt)
   engine   shadPS4 (GPL-2.0-or-later) with this project's changes, some of them
-           adapted from cuesta4's shadPS4 fork. Source: the ps4-runtime project,
+           adapted from cuesta4's shadPS4 fork. Source: the BothGen project,
            research\shadps4 and config\image-aliasing.json. shadPS4 itself uses
            other libraries with licences of their own.
   framegen Frame generation, this project's own code (GPL-2.0-or-later, source

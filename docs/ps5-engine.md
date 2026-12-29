@@ -1,18 +1,19 @@
 # PS5 games: a separate engine behind the same launcher
 
 Added at the owner's explicit request on 28 December 2026, ahead of the PS5 decision
-rule in the README. PS4 remains the project's own engine work. No PS5 game has been run
-through this launcher, so this is not a compatibility claim.
+rule in the [execution plan](plan.md). PS4 remains the project's own engine work. One PS5 game, Astro Bot, has
+been run up to its first level, which is still too slow to call playable; see [the runs](#checked-so-far).
 
 `tools/play_game.py` reads the game's own metadata:
 
 | Metadata in `sce_sys` | Console | Engine |
 | --- | --- | --- |
 | `param.sfo` | PS4 | this project's shadPS4 builds |
-| `param.json` | PS5 | [KytyPS5](https://github.com/KytyPS5/KytyPS5), started as a separate program |
+| `param.json` | PS5 | [KytyPS5](https://github.com/KytyPS5/KytyPS5) in [Jetsku's fork](https://github.com/Jetsku/KytyPS5), started as a separate program |
 
 The two engines share no code, memory, saves or settings, which keeps the boundary in
-`docs/product-vision.md`. No KytyPS5 code is copied into this repository.
+`docs/product-vision.md`. `research/ps5` holds this
+project's own small patches to KytyPS5, under its licence; no other code from it is kept here.
 
 ## Use
 
@@ -22,15 +23,33 @@ The two engines share no code, memory, saves or settings, which keeps the bounda
 ```
 
 The build needs an internet connection and the Visual Studio Build Tools that the PS4
-engine already uses. It does not need Qt. Each title has `build/play/<TITLE_ID>/` with
-its saves, shader cache, `ps5-log.txt` and `last-run.json`.
+engine already uses. It does not need Qt. It downloads LLVM 22.1.3 (862 MB, of which 217 MB stay in
+`build/tools`) and makes a link `C:\kyty-src19` to the engine's source, because the fork's profile only fits
+functions compiled from that path. Each title has `build/play/<TITLE_ID>/` with
+its saves, shader cache, `ps5-log.txt` with the engine's errors, `ps5-frames.csv` with each frame's time,
+`ps5-video-memory.txt` and `last-run.json`.
 
 [Frame generation](frame-generation.md) is meant to work here too, and is not tested with this engine.
 
+## Settings
+
+The engine is set through `KYTY_` variables. The build puts the fork's own files next to
+`kyty_emulator.exe`, and each start applies, later ones winning:
+
+1. `u59-preset.json`, for every game
+2. two switches that take the console's memory as it is used, for PCs with 16 GB
+3. on a card with less than 7 GB: big textures without their two largest sizes, and smaller spare memory
+4. `u59-preset.<TITLE_ID>.json`, for this game
+5. `build/play/<TITLE_ID>/ps5-settings.json`, your own, in the same format
+
+`KYTY_` variables already set in Windows are ignored. `last-run.json` lists what was used.
+
 ## Sources and licence
 
-`config/ps5-engine.json` pins KytyPS5 release `KytyPS5-2026-12-04-d3e3251`. It is
-GPL-2.0, based on Kyty by InoriRus (MIT). The build also makes a glslang with the SPIR-V
+`config/ps5-engine.json` pins `u59-windows-20261118-int22` of Jetsku's fork of KytyPS5. It is
+GPL-2.0, based on KytyPS5 and on Kyty by InoriRus (MIT). The fork has settings for Astro Bot,
+NVIDIA cards and small processors; the KytyPS5 version pinned before it is reported to stop
+before that game's title screen. The fork needs a processor with AVX2. The build also makes a glslang with the SPIR-V
 optimizer, because the copy in the PS4 engine build has none. Nothing here is approved
 for redistribution; a release would need the same licence and source review as the PS4
 engine.
@@ -44,6 +63,49 @@ in this repository.
 
 ## Checked so far
 
-The launcher's detection and the build recipe have host tests. All 39 KytyPS5 shaders
-compile with the glslang built here, and its CMake configuration succeeds twice in a row
-on Linux. The Windows build and PS5 games are untested.
+The launcher's detection, its settings and the build recipe have host tests.
+
+First run, 29 December 2026: the owner's Astro Bot dump (01.019.000) on an RTX 3050 laptop card with 4 GB
+showed its logos and title screen at 60 FPS and played part of the opening cutscene at 25 to 28 FPS, with
+sound. After 345 seconds the engine stopped: `allocate sparse image memory failed: ErrorOutOfDeviceMemory`.
+The engine puts ordinary images in system memory when video memory is full, but had no such step for
+streamed textures. `research/ps5/full-video-memory.patch` adds it, and the settings for small cards above
+lower the need.
+
+Second run, the same evening, with both: 1105 seconds, closed normally. The opening ran at about 30 FPS and
+the first level, Sky Garden, at 10 to 20 FPS, both at 2432x1368 inside the game. The graphics card was 98%
+busy and held at 87 degrees and 1237 MHz. It used 3.5 GB; textures were only 0.27 GB of that, and about
+0.7 GB were pictures the game had not used for thousands of frames, which the settings now release.
+
+Third run, with ray tracing off through `ps5-settings.json`: 1376 seconds, closed normally, 10 freezes instead
+of 25 and the longest 3.7 seconds instead of 17.6. Sky Garden ran at about 15 FPS. A frame took the graphics
+card 45 to 65 ms at 1237 MHz, spread over the scene, its lighting and shadows, with 5 to 25 ms of waiting. The
+game had already gone down to its lowest picture size, 1920x1080.
+
+`config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step to 1280x720 on small cards. It
+changes the size tables in memory through the engine's `--game-patch`; the game's files stay as they are. It
+also doubles five command buffers, which the engine does by itself only for version 01.018.000. The game's
+program holds the expected bytes at every place; a fourth run
+of 386 seconds did not use the patch, because an app window from before the update was still running. The app
+now notices that.
+
+Fifth run, about 5 minutes, with the patch: the picture was made at 1280x720 and the opening ran at 50 to 57 FPS
+instead of 25 to 45. Sky Garden stayed at 11 to 15 FPS. In the one frame measured there the graphics card worked
+40 ms and waited 74 ms, so the processor side now holds the game back. The engine reports 700 to 900 write faults a
+frame, 50 to 80 microseconds each, 40 to 50 ms a frame over all threads. The fork's Astro Bot settings fix its
+write window at 64 KiB, which suits a fast PC; its notes say larger windows help PCs where such faults are slow.
+
+Sixth run, standing still in Sky Garden for 8 minutes while eight engine settings took turns, about four turns
+each: none gave more than about 5%; the best was a write window of 1 MiB. The thread that turns the game's
+drawing commands into Vulkan work was busy 100% of the time with about 4,600 draws a frame. So the engine is
+now built as the fork builds its releases, for speed: with LLVM 22.1.3, link-time optimisation and the fork's
+recorded profile of Astro Bot. This build was made on the test laptop on 29 December 2026 without an error. No game
+has been played with it yet, so its gain is not known.
+
+To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
+{"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
+`last-run.json` lists the median gain of each.
+
+F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
+The fork's notes measured about 6.3 GB for this
+game on a larger card, so 4 GB stays the main limit.

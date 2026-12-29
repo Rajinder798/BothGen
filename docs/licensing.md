@@ -5,7 +5,7 @@
 Copyright (C) 2026 Rajinder Singh.
 
 On 17 October 2026 the owner selected **GNU GPL version 2 or, at your option,
-any later version** (`GPL-2.0-or-later`) for PS4 Runtime's original code, tests,
+any later version** (`GPL-2.0-or-later`) for the original code of BothGen (then called PS4 Runtime), tests,
 scripts, build files, configuration and documentation, unless a file explicitly
 states otherwise. The complete, unmodified GPL version 2 text is in
 [LICENSE](../LICENSE); the "or later" permission is granted here, in the
@@ -52,6 +52,9 @@ does not apply to those downloads or transfer any third-party copyright.
 | `config/live-input-default.ini` | Default input mapping data extracted on 20 October 2026 from `GetDefaultInputConfig` at that same shadPS4 pin; provenance comments added | Retains the shadPS4 copyright and GPL-2.0-or-later notice; include root LICENSE. The live adapter changes only the Cross letter in a fresh local session. See [input provenance](live-cross-key.md#provenance-fallback-and-limits). No engine implementation or binary is imported by this adapter. |
 | OpenOrbis at `b458dfd9d2f5c40aa249b127c9b9b4488afdc686` | Separate SDK/sample build for startup research | Root license is GPL v3; individual samples, tools and libraries require their own review. Building the fixture does not license it under this project's grant. |
 | God of War III PC reference | Architectural comparison only | Its inspected README declares GPL v2 or later with separate third-party licenses. No implementation is imported. |
+| KytyPS5 in Jetsku's fork, at the revision in `config/ps5-engine.json` | Separate checkout and build, started as its own program | GPL-2.0; based on KytyPS5 and on Kyty by InoriRus (MIT). The two patches in `research/ps5` keep its terms. Its dependencies, and NVIDIA's DLSS files if anyone adds them, have terms of their own. No licence review for sharing a build has been done. |
+| cuesta4's fork of shadPS4 | Source of rules and ideas named in `research/shadps4` patches and in [the PS4 record](play-game.md); its game patch file is downloaded by the user | GPL-2.0-or-later. Its files are not in this repository. |
+| LLVM 22.1.3 | Compiler the PS5 build downloads | Apache-2.0 with LLVM exceptions; used to build, not shared. |
 | Compiler, C++ runtime, CMake, Python and CI actions | External build/test tools and runtime support | Keep their own licenses. Review applicable runtime redistribution terms and exceptions before shipping binaries; the project license does not replace them. |
 
 The pinned source links, build inputs and evidence are recorded in the

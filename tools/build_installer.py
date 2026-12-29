@@ -106,7 +106,7 @@ def assemble(stage, engine, evidence, python, version, frame_generation=build_fr
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build the ps4-runtime setup program for your own computer.")
+    parser = argparse.ArgumentParser(description="Build the BothGen setup program for your own computer.")
     parser.add_argument("--engine", type=Path, default=ENGINE)
     parser.add_argument("--engine-record", type=Path, default=EVIDENCE)
     parser.add_argument("--work", type=Path, default=WORK)
@@ -117,7 +117,7 @@ def main():
             raise InstallerError("NSIS was not found. Install NSIS 3 or give --makensis.")
         contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
         python = fetch(contract["python"]["url"], contract["python"]["sha256"], args.work / "downloads")
-        stage, setup = args.work / "stage", args.work / "ps4-runtime-setup.exe"
+        stage, setup = args.work / "stage", args.work / "BothGen-setup.exe"
         size = assemble(stage, args.engine, args.engine_record, python, contract["version"])
         subprocess.run([args.makensis, "-V2", "-WX", f"-DVERSION={contract['version']}", f"-DSTAGE={stage.resolve()}",
                         f"-DOUTPUT={setup.resolve()}", f"-DSIZE_KB={size // 1024}",

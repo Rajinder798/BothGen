@@ -1,16 +1,43 @@
 {
   "schema_version": 1,
-  "description": "Third-party PS5 engine that the launcher starts as a separate program. Built from its public source; no code from it is copied into this repository. Not a release approval.",
-  "name": "KytyPS5",
-  "repository": "https://github.com/KytyPS5/KytyPS5.git",
-  "release_tag": "KytyPS5-2026-12-04-d3e3251",
-  "revision": "d3e325159e5ce6cdb580c6f6b360430489fd0cda",
+  "description": "Third-party PS5 engine that the launcher starts as a separate program. Built from its public source; only this project's small patches to it are kept here. Not a release approval.",
+  "name": "KytyPS5, Jetsku's fork",
+  "repository": "https://github.com/Jetsku/KytyPS5.git",
+  "release_tag": "u59-windows-20261118-int22",
+  "revision": "dd9f9901dbafc5419a8f8e98b8bda0eb80492b2c",
   "license": "GPL-2.0 (LICENSE), with parts from Kyty under MIT (LICENSES/Kyty-MIT.txt)",
+  "patches": [
+    {
+      "purpose": "Use system memory for streamed textures when video memory is full, instead of stopping",
+      "path": "research/ps5/full-video-memory.patch",
+      "sha256": "3294a456047fbc3d590e04d43ca6a6662a4f96143a26674ed36dd2c699334959",
+      "expected_tree": "756b1e02f2aa916d478986cf730f8d3b78a104a2"
+    },
+    {
+      "purpose": "F12 saves a picture of the game's window, as in the PS4 engine",
+      "path": "research/ps5/screenshot-key.patch",
+      "sha256": "8902632c202fca0163c2ff1c4e8e542ab101f445fd486a81ca0cda34a96df6d1",
+      "expected_tree": "243846be2289e8acb1886d98bd08233297c718f4"
+    }
+  ],
   "cmake_options": {
     "CMAKE_BUILD_TYPE": "Release",
     "KYTY_BUILD_LAUNCHER": "OFF",
+    "KYTY_CP_DIAGNOSTICS": "OFF",
+    "KYTY_MARCH": "x86-64-v3",
+    "KYTY_EMULATOR_IPO": "ON",
     "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
   },
+  "profile": "tools/pgo/u59-int22-1.profdata",
+  "profile_source_path": "C:/kyty-src19",
+  "compiler": {
+    "name": "LLVM 22.1.3",
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.3/clang+llvm-22.1.3-x86_64-pc-windows-msvc.tar.xz",
+    "sha256": "f2d7d200f72c83880aa2c1c00f6b6a67d0ea607ea663dafbd0cb2db6e2819ed0",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "note": "The fork's recorded profile of Astro Bot can only be read by the LLVM version that made it. 862 MB to download, 217 MB kept."
+  },
+  "presets": "tools/u59-preset*.json",
   "shader_compiler": {
     "name": "glslang",
     "repository": "https://github.com/KhronosGroup/glslang.git",

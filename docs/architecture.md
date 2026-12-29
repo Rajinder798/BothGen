@@ -6,6 +6,12 @@ startup metadata (TLS template, process parameters), and a bounded segment
 mapper that can execute only a verified synthetic return stub. It does not start
 a PS4 process or run games.
 
+Real games run on another path, which is in use: `tools/game_app.py` is the window and
+`tools/play_game.py` reads the game's metadata, chooses settings and starts one of two separate
+engines, a patched shadPS4 for [PS4](play-game.md) or a patched KytyPS5 fork for
+[PS5](ps5-engine.md). `framegen/` can sit between either engine and the graphics driver to add
+[made frames](frame-generation.md). The rest of this page is the design of the project's own runtime.
+
 ## Host platform
 
 Start with Windows on x86-64 and keep host-specific code behind narrow interfaces.

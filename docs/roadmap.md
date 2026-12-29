@@ -96,6 +96,7 @@ alone does not establish a passing hosted build. See [development](development.m
     - [x] Add the original [`save-counter` fixture](title-save-store.md#registered-launches-step-4) and register it as a fifth launch title (configuration schema 4). Each registered launch stages the title's saves, runs the fixture, checks the new counter on disk and only then commits. A per-title lock refuses a second concurrent launch. Built and hash-pinned in hosted CI; portable tests use a fake engine.
     - [x] Run the opt-in three-launch acceptance (`tests/launch_save_guest_tests.py`). [Passed on the first attempt](title-save-store.md#guest-run-result-step-4-15-november-2026): three registered launches counted 1, 2, 3 through the store, host-verified on disk, and a damaged store was refused before engine start. One title, one file and user 1000 only.
 - [ ] Document reproducible gameplay results and remaining issues.
+  - [x] Record the runs of one commercial PS4 title, God of War III Remastered, on this project's patched shadPS4 build ([record](play-game.md)). It started at the owner's request, ahead of the gates above. The runs are on one laptop, and the patch file the title needs is cuesta4's, so G5 is not closed by it.
 
 ## 5. Expand across different games
 
@@ -103,6 +104,18 @@ alone does not establish a passing hosted build. See [development](development.m
 - [ ] Move reusable fixes into the shared runtime.
 - [ ] Track compatibility by title and version with test evidence.
 - [ ] Expand coverage based on missing shared features and reproducible failures.
+
+## PS5 track (opened by the owner on 28 December 2026)
+
+A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.md). It does not count toward the PS4 gates.
+
+- [x] Build the pinned engine on Windows from the app, and start a PS5 game with it.
+- [x] Run Astro Bot on a 4 GB card without stopping for lack of video memory (longest session 23 minutes).
+- [ ] Measure the engine built for speed.
+- [ ] Hold 30 FPS in Astro Bot's first level (11 to 15 FPS before that build).
+- [ ] Test frame generation with this engine.
+- [ ] Try a second PS5 title.
+- [ ] Review licences before any build is shared.
 
 Support for the whole PS4 library is the project direction. No completion date or
 universal playability claim is established by these milestones.

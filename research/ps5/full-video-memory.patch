@@ -1,0 +1,69 @@
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+index ba770b9b..8480f309 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -1185,9 +1185,14 @@ struct BufferCache::SparsePageTable {
+ 		create.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 		Chunk             chunk;
+ 		VmaAllocationInfo info {};
+-		RequireVulkanSuccess(static_cast<vk::Result>(vmaAllocateMemory(graphics.allocator, &requirements,
+-		                                                               &create, &chunk.allocation, &info)),
+-		                     "allocate BDA page table memory");
++		auto result = vmaAllocateMemory(graphics.allocator, &requirements, &create, &chunk.allocation, &info);
++		if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
++			// Video memory full: system memory, where the driver allows it for both buffers.
++			create.requiredFlags  = 0;
++			create.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++			result = vmaAllocateMemory(graphics.allocator, &requirements, &create, &chunk.allocation, &info);
++		}
++		RequireVulkanSuccess(static_cast<vk::Result>(result), "allocate BDA page table memory");
+ 		chunk.memory = info.deviceMemory;
+ 		chunk.offset = info.offset;
+ 		EXIT_IF(chunk.offset % block_size != 0);
+diff --git a/src/graphics/host_gpu/vma.cpp b/src/graphics/host_gpu/vma.cpp
+index d1ff6971..658d2c49 100644
+--- a/src/graphics/host_gpu/vma.cpp
++++ b/src/graphics/host_gpu/vma.cpp
+@@ -613,9 +613,31 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
+ 	create.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 	VmaAllocation     allocation = nullptr;
+ 	VmaAllocationInfo info {};
+-	RequireVulkanSuccess(static_cast<vk::Result>(
+-	                         vmaAllocateMemory(allocator, &requirements, &create, &allocation, &info)),
+-	                     "allocate sparse image memory");
++	auto allocate = [&] {
++		return static_cast<vk::Result>(
++		    vmaAllocateMemory(allocator, &requirements, &create, &allocation, &info));
++	};
++	auto result = allocate();
++	if (result == vk::Result::eErrorOutOfDeviceMemory) {
++		// As CreateImage does: retained images first, then system memory.
++		ClearRetiredImages();
++		FlushImageGraveyard(); // KYTY_IMAGE_DESTROY_WORKER
++		result = allocate();
++	}
++	if (result == vk::Result::eErrorOutOfDeviceMemory && ImageSystemMemoryFallbackEnabled()) {
++		create.requiredFlags  = 0;
++		create.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++		result                = allocate();
++		static std::atomic<uint32_t> reported {0};
++		if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
++			std::fprintf(stderr, "Vulkan: video memory full, %s: %ux%u level %u, %" PRIu64
++			                     " bytes (KYTY_IMAGE_SYSMEM_FALLBACK)\n",
++			             result == vk::Result::eSuccess ? "mip levels are in system memory"
++			                                            : "mip levels could not be stored",
++			             image.extent.width, image.extent.height, first, bytes);
++		}
++	}
++	RequireVulkanSuccess(result, "allocate sparse image memory");
+ 	EXIT_IF(info.offset % state.block_size != 0);
+ 	uint64_t offset = info.offset;
+ 	for (uint32_t level = first; level < std::min(end, tail_first); ++level) {
+@@ -668,7 +690,6 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
+ 		bind_info.pWaitSemaphores          = &wait_semaphore;
+ 		bind_info.signalSemaphoreCount     = 1;
+ 		bind_info.pSignalSemaphores        = &m_sparse_timeline;
+-		vk::Result result {};
+ 		if (side_queue != nullptr) {
+ 			Common::LockGuard queue_lock(side_queue_mutex);
+ 			result = side_queue.bindSparse(1, &bind_info, nullptr);

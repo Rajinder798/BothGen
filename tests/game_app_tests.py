@@ -291,8 +291,16 @@ class GameAppTests(unittest.TestCase):
     def test_second_start_finds_the_open_app(self):
         (self.state).mkdir(exist_ok=True)
         address = f"http://127.0.0.1:{self.port}/open/{self.app.key}"
-        play_game.write_json(self.state / "app.json", dict(url=address))
+        play_game.write_json(self.state / "app.json", dict(url=address, code=self.app.code))
         self.assertEqual(game_app.already_open(self.state), address)
+        # A copy from before an update is not used again, unless a game runs in it.
+        play_game.write_json(self.state / "app.json", dict(url=address))
+        self.assertIsNone(game_app.already_open(self.state))
+        self.app.running = "CUSA01715"
+        self.assertEqual(game_app.already_open(self.state), address)
+        self.app.running = None
+        self.app.code = "older"
+        self.assertIn("app was updated", self.post("/api/play", id="CUSA01715")[1]["error"])
         for url in ("http://evil.example/open/x", f"http://127.0.0.1:{self.port}/open/old", None):
             play_game.write_json(self.state / "app.json", dict(url=url))
             self.assertIsNone(game_app.already_open(self.state))
