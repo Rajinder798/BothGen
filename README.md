@@ -62,7 +62,7 @@ BothGen stands on the work of others. The engines do the hardest part, and they 
 | --- | --- |
 | PS4 engine | [shadPS4](https://github.com/shadps4-emu/shadPS4), with this project's own patches in `research/shadps4` |
 | Ideas, rules and game fixes for God of War III | [cuesta4's fork of shadPS4](https://github.com/cuesta4/shadPS4/tree/eltutz) |
-| PS5 engine and its Astro Bot settings | [Jetsku's fork](https://github.com/Jetsku/KytyPS5) of [KytyPS5](https://github.com/KytyPS5/KytyPS5), based on Kyty by InoriRus, with two small patches in `research/ps5` |
+| PS5 engine and its Astro Bot settings | [Jetsku's fork](https://github.com/Jetsku/KytyPS5) of [KytyPS5](https://github.com/KytyPS5/KytyPS5), based on Kyty by InoriRus, with small patches in `research/ps5` |
 | The app, launcher, automatic settings, frame generation, build recipes and tests | This project |
 
 It began as a study of the [God of War III PC runtime](https://github.com/FelipePrado0/gow3_pc). Rajinder

@@ -106,8 +106,18 @@ opening ran at 31 to 55 FPS, less than in the fifth run; the build had ended hal
 processor's speed was not recorded. The engine's own counters show where the time goes. One thread reads the game's
 commands, six helpers prepare the draws, one thread commits them in order and one gives them to Vulkan. The prepared
 draws were ready 99.7% of the time, and the reading and the last thread each spent about half of it waiting. The
-committing thread is the limit, at about 14 microseconds a draw. The fork's notes name the same thread as the limit
-and give 5.4 microseconds on a Ryzen 9 7950X3D.
+committing thread is the limit, as the fork's notes also say.
+
+Eighth run, 685 seconds, closed normally, to measure that thread. Sky Garden ran at 15 to 17 FPS after the laptop had
+cooled down. The processor ran at 2.8 to 3.0 GHz there, of 4.5 GHz at most. In 95,000 samples the thread spent 22.5%
+of its time in the collector that releases unused buffers, almost all of it waiting for the graphics card: above its
+memory mark, which a 4 GB card never leaves in this level, it runs about eight times a frame and first waited for
+every unfinished copy to guest memory. A committed draw itself takes 6.5 to 7.5 microseconds; the fork's notes give 5.4 on
+a Ryzen 9 7950X3D. `research/ps5/collector-without-waiting.patch` passes over the buffers of unfinished copies
+instead; `KYTY_GC_NO_WAIT=0` brings the waiting back. It compiles on Linux and has not run in the game yet.
+
+In the same run seven groups of settings that the fork leaves off were compared, two or three turns each. None gave
+a clear gain; all together cost 9%.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

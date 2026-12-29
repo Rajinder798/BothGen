@@ -111,7 +111,8 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 
 - [x] Build the pinned engine on Windows from the app, and start a PS5 game with it.
 - [x] Run Astro Bot on a 4 GB card without stopping for lack of video memory (longest session 23 minutes).
-- [ ] Measure the engine built for speed.
+- [x] Measure the engine built for speed: about 1 FPS in the first level.
+- [ ] Stop the wait in the engine's memory collector (22% of its busiest thread) and measure the gain.
 - [ ] Hold 30 FPS in Astro Bot's first level (11 to 15 FPS before that build).
 - [ ] Test frame generation with this engine.
 - [ ] Try a second PS5 title.

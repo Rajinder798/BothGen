@@ -18,6 +18,12 @@
       "path": "research/ps5/screenshot-key.patch",
       "sha256": "8902632c202fca0163c2ff1c4e8e542ab101f445fd486a81ca0cda34a96df6d1",
       "expected_tree": "243846be2289e8acb1886d98bd08233297c718f4"
+    },
+    {
+      "purpose": "Release unused video memory without waiting for the graphics card each time",
+      "path": "research/ps5/collector-without-waiting.patch",
+      "sha256": "2cdad2fd0f620ee4345423286b2aec6342b116bdd1724dd9b0aef8059a44abf2",
+      "expected_tree": "9ff22f5dba290d747583f9384fc1a54872f60f9c"
     }
   ],
   "cmake_options": {

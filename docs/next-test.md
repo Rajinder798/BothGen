@@ -1,16 +1,16 @@
 # What to test next
 
-Written on 29 December 2026, after the first run of the PS5 engine that was built for speed.
+Written on 29 December 2026, after the run in which the PS5 engine measured itself.
 
-## A. Astro Bot measures itself
+## A. Astro Bot without the waiting
 
-1. Close the app if it is open. Plug the laptop in and let it cool down for 10 minutes.
-2. Open the app, start Astro Bot and go to the same place in Sky Garden as before, within 4 minutes.
-3. Stand still there until 13 minutes after the start. From minute 5 the engine changes settings every
-   10 seconds, so the speed may jump.
-4. Note anything that looks wrong meanwhile, and about when. Then quit the game normally.
+1. Close the app and open it again. **Engines**, PS5 engine, **Update**. Do not play while it builds.
+2. Let the laptop cool down for 5 to 10 minutes, plugged in.
+3. Start Astro Bot, go to the same place in Sky Garden and stand still there until minute 8. From minute 3
+   the old and the new way take turns every 10 seconds.
+4. Then play for 5 minutes, also into another area. Quit the game normally.
 
-This finds out where the time goes; it is not meant to be faster.
+Say if textures are missing or wrong, or if the game stops: the change is in how the engine releases video memory.
 
 ## B. God of War III, only if its folder is on the laptop again
 
