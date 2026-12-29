@@ -12,6 +12,12 @@
       "path": "research/ps5/full-video-memory.patch",
       "sha256": "3294a456047fbc3d590e04d43ca6a6662a4f96143a26674ed36dd2c699334959",
       "expected_tree": "756b1e02f2aa916d478986cf730f8d3b78a104a2"
+    },
+    {
+      "purpose": "F12 saves a picture of the game's window, as in the PS4 engine",
+      "path": "research/ps5/screenshot-key.patch",
+      "sha256": "8902632c202fca0163c2ff1c4e8e542ab101f445fd486a81ca0cda34a96df6d1",
+      "expected_tree": "243846be2289e8acb1886d98bd08233297c718f4"
     }
   ],
   "cmake_options": {

@@ -68,5 +68,13 @@ showed its logos and title screen at 60 FPS and played part of the opening cutsc
 sound. After 345 seconds the engine stopped: `allocate sparse image memory failed: ErrorOutOfDeviceMemory`.
 The engine puts ordinary images in system memory when video memory is full, but had no such step for
 streamed textures. `research/ps5/full-video-memory.patch` adds it, and the settings for small cards above
-lower the need. Neither has been run with the game yet. The fork's notes measured about 6.3 GB for this
+lower the need.
+
+Second run, the same evening, with both: 1105 seconds, closed normally. The opening ran at about 30 FPS and
+the first level, Sky Garden, at 10 to 20 FPS, both at 2432x1368 inside the game. The graphics card was 98%
+busy and held at 87 degrees and 1237 MHz. It used 3.5 GB; textures were only 0.27 GB of that, and about
+0.7 GB were pictures the game had not used for thousands of frames, which the settings now release.
+
+F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
+The F12 code was tested as a small program under Wine, not yet in the engine. The fork's notes measured about 6.3 GB for this
 game on a larger card, so 4 GB stays the main limit.

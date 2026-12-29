@@ -82,7 +82,9 @@ PS5_MEMORY = {"KYTY_GUEST_BACKING_LAZY_COMMIT": "1", "KYTY_GUEST_BACKING_LAZY_ZE
 # out the two largest sizes of big textures and keep upload space and spare memory small.
 PS5_SMALL_CARD_MB = 7000
 PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_TEXTURE_STAGING_REBAR": "0",
-                  "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64"}
+                  "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64",
+                  # In Astro Bot 700 MB of pictures the game had stopped using stayed on the card.
+                  "KYTY_VRAM_GC_FIX": "1"}
 PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
 
 BASE_CONFIG = {
