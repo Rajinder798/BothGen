@@ -8,3 +8,5 @@
 /config/engine-link-components.json text eol=lf
 # Recorded evidence is byte-exact, including original Windows JSONL line endings.
 /research/evidence/2026-10-20-pad-hotplug/** -text -whitespace
+# Windows runs batch files with labels reliably only with its own line endings.
+*.bat text eol=crlf

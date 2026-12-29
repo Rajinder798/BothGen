@@ -1,0 +1,59 @@
+diff --git a/src/video_core/texture_cache/image.h b/src/video_core/texture_cache/image.h
+index fc7385d..c530ae0 100644
+--- a/src/video_core/texture_cache/image.h
++++ b/src/video_core/texture_cache/image.h
+@@ -14,6 +14,7 @@
+ #include "video_core/renderer_vulkan/vk_common.h"
+ #include "video_core/texture_cache/host_compatibility.h"
+ #include "video_core/texture_cache/image_info.h"
++#include "video_core/texture_cache/image_readback.h"
+ #include "video_core/texture_cache/image_view.h"
+ 
+ namespace Vulkan {
+@@ -174,6 +175,7 @@ public:
+     // GPU command thread uses these.
+     u64 alias_generation{}; ///< Orders the last GPU write whose result this image holds
+     bool is_aliased{};      ///< Another image with this address can exchange contents with it
++    ReadbackHistory readback_history;
+     u64 lru_id{};
+     u64 tick_accessed_last{};
+     u64 cpu_hash{};
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index fa664d2..2e5c6f1 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -91,10 +91,12 @@ void TextureCache::ProcessDownloadImages() {
+     // PS4 Runtime research, 28 December 2026: waiting for the graphics card here stopped the
+     // graphics thread for a third of every frame. A single value, such as the average brightness
+     // of the picture, now reaches the game once it is ready, about a frame later. cuesta4's
+-    // shadPS4 fork also completes readbacks in the background. Anything larger still waits:
+-    // games unpack textures this way, and the texture is loaded from guest memory right after.
++    // shadPS4 fork also completes readbacks in the background. So does a small image that the
++    // game recomputes frame after frame, such as God of War III's 8x8 light probes and its 64x32
++    // volume. Anything else still waits: games unpack textures this way, and the texture is loaded
++    // from guest memory right after.
+     for (const ImageId image_id : image_ids) {
+-        const Image& image = slot_images[image_id];
++        Image& image = slot_images[image_id];
+         if (download_reports.size() < MAX_ALIAS_REPORTS &&
+             download_reports.insert({image.info.size.width, image.info.size.height}).second) {
+             LOG_INFO(Render_Vulkan, "Read back {}: address={:#x}, {} {}x{}, {} bytes",
+@@ -103,8 +105,16 @@ void TextureCache::ProcessDownloadImages() {
+                      image.info.size.height, image.info.guest_size);
+         }
+         const bool is_single_value = image.info.size.width == 1 && image.info.size.height == 1;
+-        DownloadImageMemory(image_id, is_single_value ? DownloadMemoryFlags::IfUnchanged
+-                                                      : DownloadMemoryFlags::Sync);
++        // Block-compressed textures are unpacked as whole blocks of 64 or 128 bits.
++        const auto format = image.info.pixel_format;
++        const bool may_hold_packed_texture = format == vk::Format::eR32G32B32A32Uint ||
++                                             format == vk::Format::eR32G32Uint ||
++                                             format == vk::Format::eR16G16B16A16Uint;
++        const bool is_recurring =
++            image.readback_history.Add(gc_tick + 1, image.info.guest_size, may_hold_packed_texture);
++        DownloadImageMemory(image_id, is_single_value || is_recurring
++                                          ? DownloadMemoryFlags::IfUnchanged
++                                          : DownloadMemoryFlags::Sync);
+     }
+     download_images.clear();
+ }

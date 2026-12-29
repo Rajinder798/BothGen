@@ -1,0 +1,137 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9602720..3f0194b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -903,6 +903,7 @@ set(CORE src/core/aerolib/stubs.cpp
+          src/core/aerolib/aerolib.h
+          src/core/address_space.cpp
+          src/core/address_space.h
++         src/core/backing_memory.h
+          src/core/file_sys/devices/base_device.cpp
+          src/core/file_sys/devices/base_device.h
+          src/core/file_sys/devices/ioccom.h
+diff --git a/src/core/address_space.cpp b/src/core/address_space.cpp
+index 10b0bc3..304a3f6 100644
+--- a/src/core/address_space.cpp
++++ b/src/core/address_space.cpp
+@@ -23,6 +23,8 @@
+ #include <sys/mman.h>
+ #endif
+ 
++#include "core/backing_memory.h"
++
+ #if defined(__APPLE__) && defined(ARCH_X86_64)
+ // Reserve space for the system address space using a zerofill section.
+ asm(".zerofill SYSTEM_MANAGED,SYSTEM_MANAGED,__SYSTEM_MANAGED,0x7FFBFC000");
+@@ -196,23 +198,11 @@ struct AddressSpace::Impl {
+         BackingSize += EmulatorSettings.GetExtraDmemInMBytes() * 1_MB +
+                        EmulatorSettings.GetExtraFmemInMBytes() * 1_MB;
+ 
+-        // Allocate backing file that represents the total physical memory.
+-        backing_handle = CreateFileMapping2(INVALID_HANDLE_VALUE, nullptr, FILE_MAP_ALL_ACCESS,
+-                                            PAGE_EXECUTE_READWRITE, SEC_COMMIT, BackingSize,
+-                                            nullptr, nullptr, 0);
+-
+-        ASSERT_MSG(backing_handle, "{}", Common::GetLastErrorMsg());
+-        // Allocate a virtual memory for the backing file map as placeholder
+-        backing_base = static_cast<u8*>(VirtualAlloc2(process, nullptr, BackingSize,
+-                                                      MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+-                                                      PAGE_NOACCESS, nullptr, 0));
+-        ASSERT_MSG(backing_base, "{}", Common::GetLastErrorMsg());
+-
+-        // Map backing placeholder. This will commit the pages
+-        void* const ret =
+-            MapViewOfFile3(backing_handle, process, backing_base, 0, BackingSize,
+-                           MEM_REPLACE_PLACEHOLDER, PAGE_EXECUTE_READWRITE, nullptr, 0);
+-        ASSERT_MSG(ret == backing_base, "{}", Common::GetLastErrorMsg());
++        ASSERT_MSG(backing.Create(process, BackingSize), "No memory for the game: {}",
++                   Common::GetLastErrorMsg());
++        backing_base = backing.Base();
++        LOG_INFO(Core, "Game memory: {} MB, taken {}", BackingSize / 1_MB,
++                 backing.IsGrowing() ? "when it is used" : "at once");
+     }
+ 
+     ~Impl() {
+@@ -221,16 +211,15 @@ struct AddressSpace::Impl {
+                 LOG_CRITICAL(Core, "Failed to free virtual memory");
+             }
+         }
+-        if (backing_base) {
+-            if (!UnmapViewOfFile2(process, backing_base, MEM_PRESERVE_PLACEHOLDER)) {
+-                LOG_CRITICAL(Core, "Failed to unmap backing memory placeholder");
+-            }
+-            if (!VirtualFreeEx(process, backing_base, 0, MEM_RELEASE)) {
+-                LOG_CRITICAL(Core, "Failed to free backing memory");
+-            }
+-        }
+-        if (!CloseHandle(backing_handle)) {
+-            LOG_CRITICAL(Core, "Failed to free backing memory file handle");
++        backing.Close();
++    }
++
++    void UseBacking(PAddr phys_addr, u64 size) {
++        ASSERT_MSG(backing.Use(phys_addr, size), "No memory for the game after {} MB: {}",
++                   backing.Used() / 1_MB, Common::GetLastErrorMsg());
++        if (const u64 used = backing.Used() / 256_MB; backing.IsGrowing() && used != logged_used) {
++            logged_used = used;
++            LOG_INFO(Core, "Game memory in use: {} MB", backing.Used() / 1_MB);
+         }
+     }
+ 
+@@ -244,7 +233,10 @@ struct AddressSpace::Impl {
+ 
+         void* ptr = nullptr;
+         if (phys_addr != -1) {
+-            HANDLE backing = fd != -1 ? reinterpret_cast<HANDLE>(fd) : backing_handle;
++            HANDLE source = fd != -1 ? reinterpret_cast<HANDLE>(fd) : backing.Section();
++            if (fd == -1) {
++                UseBacking(phys_addr, size);
++            }
+             if (fd != -1 && prot == PAGE_READONLY) {
+                 // Allocate the memory for the mapping
+                 DWORD resultvar;
+@@ -258,14 +250,14 @@ struct AddressSpace::Impl {
+                 // Offset is the least-significant 32 bits, OffsetHigh is the most-significant.
+                 param.Offset = phys_addr & 0xffffffffull;
+                 param.OffsetHigh = (phys_addr & 0xffffffff00000000ull) >> 32;
+-                bool ret = ReadFile(backing, ptr, size, &resultvar, &param);
++                bool ret = ReadFile(source, ptr, size, &resultvar, &param);
+                 ASSERT_MSG(ret, "ReadFile failed. {}", Common::GetLastErrorMsg());
+ 
+                 // ReadFile moves the file pointer, restore it with SetFilePointer
+                 s64 size_to_move = -size;
+                 LONG size_low = size_to_move & 0xffffffffull;
+                 LONG size_high = (size_to_move & 0xffffffff00000000ull) >> 32;
+-                ret = SetFilePointer(backing, size_low, &size_high, FILE_CURRENT);
++                ret = SetFilePointer(source, size_low, &size_high, FILE_CURRENT);
+ 
+                 // Protect the memory area appropriately
+                 ret = VirtualProtect(ptr, size, prot, &resultvar);
+@@ -273,7 +265,7 @@ struct AddressSpace::Impl {
+             } else {
+                 if (prot == PAGE_NOACCESS) {
+                     DWORD resultvar;
+-                    ptr = MapViewOfFile3(backing, process, reinterpret_cast<PVOID>(virtual_addr),
++                    ptr = MapViewOfFile3(source, process, reinterpret_cast<PVOID>(virtual_addr),
+                                          phys_addr, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE,
+                                          nullptr, 0);
+                     ASSERT_MSG(ptr, "MapViewOfFile3 failed. {}", Common::GetLastErrorMsg());
+@@ -281,7 +273,7 @@ struct AddressSpace::Impl {
+                     ASSERT_MSG(ret, "VirtualProtect failed. {}", Common::GetLastErrorMsg());
+                 } else {
+                     ptr =
+-                        MapViewOfFile3(backing, process, reinterpret_cast<PVOID>(virtual_addr),
++                        MapViewOfFile3(source, process, reinterpret_cast<PVOID>(virtual_addr),
+                                        phys_addr, size, MEM_REPLACE_PLACEHOLDER, prot, nullptr, 0);
+                     ASSERT_MSG(ptr, "MapViewOfFile3 failed. {}", Common::GetLastErrorMsg());
+                 }
+@@ -615,7 +607,8 @@ struct AddressSpace::Impl {
+ 
+     std::mutex mutex;
+     HANDLE process{};
+-    HANDLE backing_handle{};
++    BackingMemory backing;
++    u64 logged_used{};
+     u8* backing_base{};
+     u8* virtual_base{};
+     u8* system_managed_base{};

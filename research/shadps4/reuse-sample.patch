@@ -1,0 +1,77 @@
+diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
+index e0d746f..08cd790 100644
+--- a/src/video_core/buffer_cache/buffer_cache.cpp
++++ b/src/video_core/buffer_cache/buffer_cache.cpp
+@@ -233,8 +233,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+                            !GuestData::constant_engine_writes.Overlaps(
+                                device_addr, size, GuestData::epoch.load(std::memory_order_relaxed));
+     if (can_reuse) {
++        const bool is_sample = stream_sample.epoch == epoch && stream_sample.key == stream_key;
+         if (const u64* offset = stream_copies.Find(stream_key, epoch);
+-            offset && (!reuse_check.IsDue() || IsSameData(device_addr, size, *offset))) {
++            offset && (!is_sample || IsSampleUpToDate(device_addr, size))) {
+             ++streamed.reused;
+             streamed.reused_bytes += size;
+             return {&stream_buffer, *offset};
+@@ -257,6 +258,12 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+         streamed.copied_bytes += size;
+         if (can_reuse) {
+             stream_copies.Store(stream_key, offset, epoch);
++            if (++streamed_until_sample == 64) {
++                streamed_until_sample = 0;
++                stream_sample.key = stream_key;
++                stream_sample.epoch = epoch;
++                memory->CopySparseMemory(device_addr, stream_sample.data.data(), size);
++            }
+         }
+         return {&stream_buffer, offset};
+     }
+@@ -288,11 +295,10 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+     return {arena, arena->Offset(device_addr)};
+ }
+ 
+-bool BufferCache::IsSameData(VAddr device_addr, u32 size, u64 offset) {
++bool BufferCache::IsSampleUpToDate(VAddr device_addr, u32 size) {
+     std::array<u8, STREAM_THRESHOLD> now;
+     memory->CopySparseMemory(device_addr, now.data(), size);
+-    const bool is_same =
+-        std::memcmp(now.data(), stream_buffer.mapped_data.data() + offset, size) == 0;
++    const bool is_same = std::memcmp(now.data(), stream_sample.data.data(), size) == 0;
+     reuse_check.Result(is_same);
+     if (!is_same) {
+         LOG_WARNING(
+diff --git a/src/video_core/buffer_cache/buffer_cache.h b/src/video_core/buffer_cache/buffer_cache.h
+index 6e57e9a..c3c2757 100644
+--- a/src/video_core/buffer_cache/buffer_cache.h
++++ b/src/video_core/buffer_cache/buffer_cache.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <deque>
+ #include <utility>
+ #include <boost/container/small_vector.hpp>
+@@ -174,12 +175,20 @@ private:
+     std::unique_ptr<MemoryTracker> memory_tracker;
+ 
+     StreamBuffer stream_buffer;
+-    /// Whether the copy at this offset still has what the game's memory holds.
+-    [[nodiscard]] bool IsSameData(VAddr device_addr, u32 size, u64 offset);
++    /// Whether the sampled copy still has what the game's memory holds.
++    [[nodiscard]] bool IsSampleUpToDate(VAddr device_addr, u32 size);
+ 
+     Streamed streamed{};
+     AnswerTable<2, u64, 4096> stream_copies; ///< Where in stream_buffer a range already is
+     GuestData::ReuseCheck reuse_check;
++    /// One copy in 64 is also kept here to check its reuse. stream_buffer can lie in the graphics
++    /// card's memory, and reading it back for the check took 8% of the graphics thread's work.
++    struct {
++        AnswerTable<2, u64, 4096>::Key key;
++        u64 epoch;
++        std::array<u8, STREAM_THRESHOLD> data;
++    } stream_sample{};
++    u32 streamed_until_sample{};
+     Buffer gds_buffer;
+     std::unique_ptr<Buffer> null_index_buffer;
+     RangeSet gpu_modified_ranges;

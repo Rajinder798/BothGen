@@ -1,0 +1,337 @@
+diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
+index 582d4dd..625a488 100644
+--- a/src/video_core/buffer_cache/buffer_cache.cpp
++++ b/src/video_core/buffer_cache/buffer_cache.cpp
+@@ -218,10 +218,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+     const bool is_written = True(flags & ObtainBufferFlags::IsWritten);
+     const bool is_texel_buffer = True(flags & ObtainBufferFlags::IsTexelBuffer);
+     const bool skip_stream_buffer = True(flags & ObtainBufferFlags::IgnoreStreamBuffer);
+-    // GPU writes are tracked per page, so a write needs the newest contents of whole pages.
+-    const VAddr pending_start = is_written ? PageManager::GetPageAddr(device_addr) : device_addr;
+-    const VAddr pending_end =
+-        is_written ? PageManager::GetNextPageAddr(device_addr + size - 1) : device_addr + size;
++    // Uploads and GPU writes are tracked per page, so whole pages need the newest contents.
++    const VAddr pending_start = PageManager::GetPageAddr(device_addr);
++    const VAddr pending_end = PageManager::GetNextPageAddr(device_addr + size - 1);
+     const auto pending = texture_cache.PendingReadbacks(pending_start, pending_end - pending_start);
+     // For read-only buffers use device local stream buffer to reduce renderpass breaks.
+     if (!is_written && !skip_stream_buffer && size <= STREAM_THRESHOLD && pending.empty() &&
+@@ -289,7 +288,7 @@ void BufferCache::MarkRegionAsGpuModified(VAddr addr, size_t size) {
+     gpu_modified_ranges.Add(addr, size);
+ }
+ 
+-void BufferCache::ReadEdgeImagePages(const Image& image) {
++bool BufferCache::ReadEdgeImagePages(const Image& image) {
+     // May happen that after downloading the image and invalidating region,
+     // that there were GPU modified ranges that are lost due to CPU reuploading.
+     // This doesn't change tracker state and it is spected to call DownloadImageMemory after this.
+@@ -318,7 +317,7 @@ void BufferCache::ReadEdgeImagePages(const Image& image) {
+     gpu_modified_ranges.ForEachInRange(image_end, page_end - image_end, add_download);
+     gpu_modified_ranges.Subtract(page_start, page_end - page_start);
+     if (total_size_bytes == 0) {
+-        return;
++        return false;
+     }
+     const auto download =
+         staging_pool.Request(total_size_bytes, VideoCore::MemoryType::HostCached, 16, true);
+@@ -340,6 +339,7 @@ void BufferCache::ReadEdgeImagePages(const Image& image) {
+             }
+             staging_pool.FreeDeferred(download);
+         });
++    return true;
+ }
+ 
+ void BufferCache::SynchronizeDmaBuffers() {
+diff --git a/src/video_core/buffer_cache/buffer_cache.h b/src/video_core/buffer_cache/buffer_cache.h
+index c03c07d..613a0a0 100644
+--- a/src/video_core/buffer_cache/buffer_cache.h
++++ b/src/video_core/buffer_cache/buffer_cache.h
+@@ -101,8 +101,9 @@ public:
+     void ReadMemory(VAddr device_addr, u64 size, bool is_write = false, bool async = false,
+                     bool assume_locks = false);
+ 
+-    /// Flushes GPU modified ranges of the uncovered part of the edge pages of an image.
+-    void ReadEdgeImagePages(const Image& image);
++    /// Flushes GPU modified ranges of the uncovered part of the edge pages of an image. Returns
++    /// whether there were any: they reach guest memory once the GPU has caught up.
++    bool ReadEdgeImagePages(const Image& image);
+ 
+     /// Finds a buffer for the specified region.
+     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(
+diff --git a/src/video_core/renderer_vulkan/vk_scheduler.cpp b/src/video_core/renderer_vulkan/vk_scheduler.cpp
+index 0cade2b..b640639 100644
+--- a/src/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/src/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -114,21 +114,21 @@ void Scheduler::Flush() {
+     Flush(info);
+ }
+ 
+-void Scheduler::Finish() {
++void Scheduler::Finish(std::source_location caller) {
+     // When finishing, we need to wait for the submission to have executed on the device.
+     const u64 presubmit_tick = CurrentTick();
+     SubmitInfo info{};
+     SubmitExecution(info);
+-    Wait(presubmit_tick);
++    Wait(presubmit_tick, caller);
+ }
+ 
+-void Scheduler::Wait(u64 tick) {
++void Scheduler::Wait(u64 tick, std::source_location caller) {
+     if (tick >= work_semaphore.CurrentTick()) {
+         // Make sure we are not waiting for the current tick without signalling
+         SubmitInfo info{};
+         Flush(info);
+     }
+-    work_semaphore.Wait(tick);
++    work_semaphore.Wait(tick, caller);
+ }
+ 
+ void Scheduler::PopPendingOperations() {
+diff --git a/src/video_core/renderer_vulkan/vk_scheduler.h b/src/video_core/renderer_vulkan/vk_scheduler.h
+index 625b315..590478f 100644
+--- a/src/video_core/renderer_vulkan/vk_scheduler.h
++++ b/src/video_core/renderer_vulkan/vk_scheduler.h
+@@ -5,6 +5,7 @@
+ 
+ #include <condition_variable>
+ #include <mutex>
++#include <source_location>
+ #include <thread>
+ #include <queue>
+ 
+@@ -364,10 +365,10 @@ public:
+     void Flush();
+ 
+     /// Sends the current execution context to the GPU and waits for it to complete.
+-    void Finish();
++    void Finish(std::source_location caller = std::source_location::current());
+ 
+     /// Waits for the given tick to trigger on the GPU.
+-    void Wait(u64 tick);
++    void Wait(u64 tick, std::source_location caller = std::source_location::current());
+ 
+     /// Attempts to execute operations whose tick the GPU has caught up with.
+     void PopPendingOperations();
+diff --git a/src/video_core/renderer_vulkan/vk_semaphore.cpp b/src/video_core/renderer_vulkan/vk_semaphore.cpp
+index 185c2a2..a2c55bc 100644
+--- a/src/video_core/renderer_vulkan/vk_semaphore.cpp
++++ b/src/video_core/renderer_vulkan/vk_semaphore.cpp
+@@ -1,16 +1,20 @@
+ // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <chrono>
+ #include <limits>
++#include <string_view>
+ #include "video_core/graphics_thread_time.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_semaphore.h"
+ 
+ #include "common/assert.h"
++#include "common/logging/log.h"
+ 
+ namespace Vulkan {
+ 
+ constexpr u64 WAIT_TIMEOUT = std::numeric_limits<u64>::max();
++constexpr u32 MAX_WAIT_REPORTS = 500;
+ 
+ Semaphore::Semaphore(const Instance& instance_) : instance{instance_} {
+     const vk::StructureChain semaphore_chain = {
+@@ -45,7 +49,7 @@ void Semaphore::Refresh() {
+                                              std::memory_order_relaxed));
+ }
+ 
+-void Semaphore::Wait(u64 tick) {
++void Semaphore::Wait(u64 tick, std::source_location caller) {
+     // No need to wait if the GPU is ahead of the tick
+     if (IsFree(tick)) {
+         return;
+@@ -64,9 +68,22 @@ void Semaphore::Wait(u64 tick) {
+     };
+ 
+     VideoCore::GraphicsThread::WaitScope wait{VideoCore::GraphicsThread::WaitFor::Gpu};
++    const auto start = std::chrono::steady_clock::now();
+     while (instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT) != vk::Result::eSuccess) {
+     }
+     Refresh();
++
++    // PS4 Runtime research, 28 December 2026: a wait the player can see as a stutter.
++    const std::chrono::duration<double, std::milli> waited =
++        std::chrono::steady_clock::now() - start;
++    if (static u32 reports = 0; VideoCore::GraphicsThread::is_current && waited.count() >= 20.0 &&
++                                reports < MAX_WAIT_REPORTS) {
++        ++reports;
++        std::string_view file{caller.file_name()};
++        file.remove_prefix(file.find_last_of("/\\") + 1);
++        LOG_INFO(Render_Vulkan, "Waited {:.0f} ms for the graphics card in {}:{}", waited.count(),
++                 file, caller.line());
++    }
+ }
+ 
+ } // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_semaphore.h b/src/video_core/renderer_vulkan/vk_semaphore.h
+index e08ad6c..49a2e94 100644
+--- a/src/video_core/renderer_vulkan/vk_semaphore.h
++++ b/src/video_core/renderer_vulkan/vk_semaphore.h
+@@ -5,6 +5,7 @@
+ 
+ #include <atomic>
+ #include <condition_variable>
++#include <source_location>
+ #include <thread>
+ #include <queue>
+ #include "common/types.h"
+@@ -44,7 +45,7 @@ public:
+     void Refresh();
+ 
+     /// Waits for a tick to be hit on the GPU
+-    void Wait(u64 tick);
++    void Wait(u64 tick, std::source_location caller = std::source_location::current());
+ 
+ protected:
+     const Instance& instance;
+diff --git a/src/video_core/texture_cache/image.h b/src/video_core/texture_cache/image.h
+index c530ae0..637e3c2 100644
+--- a/src/video_core/texture_cache/image.h
++++ b/src/video_core/texture_cache/image.h
+@@ -176,6 +176,8 @@ public:
+     u64 alias_generation{}; ///< Orders the last GPU write whose result this image holds
+     bool is_aliased{};      ///< Another image with this address can exchange contents with it
+     ReadbackHistory readback_history;
++    u64 saved_generation{}; ///< The alias_generation that was last sent to guest memory
++    u64 gc_read_tick{};     ///< When the garbage collector asked for the buffer over this image
+     u64 lru_id{};
+     u64 tick_accessed_last{};
+     u64 cpu_hash{};
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index e062fb9..4549c7a 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -342,7 +342,13 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
+ 
+     tile_manager.TileImage(image, buffer_copies, download.buffer, download.offset);
+ 
++    image.saved_generation = image.alias_generation;
++
+     if (is_background) {
++        if (discard_buffer_cache) {
++            // The buffer cache loads these pages again and takes the pending result with them.
++            buffer_cache.UnmarkRegionAsGpuModified(image_addr, copy_size, true);
++        }
+         StartReadback(image_addr, copy_size, download);
+         return;
+     }
+@@ -448,6 +454,7 @@ void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
+             image.gpu_hash = XXH3_64bits(addr, image.info.guest_size);
+         }
+         image.flags |= ImageFlagBits::MaybeGpuDirty;
++        image.gc_read_tick = 0;
+     });
+ }
+ 
+@@ -1275,7 +1282,7 @@ void TextureCache::GarbageCollectImages() {
+     u64 ticks_to_destroy = 0;
+     size_t num_deletions = 0;
+     boost::container::small_vector<ImageId, 8> download_queue;
+-    boost::container::small_vector<ImageId, 8> maybe_download;
++    u64 queued_bytes = 0;
+ 
+     const auto configure = [&](bool allow_aggressive) {
+         pressured = total_used_memory >= pressure_gc_memory;
+@@ -1288,22 +1295,43 @@ void TextureCache::GarbageCollectImages() {
+         if (num_deletions == 0) {
+             return true;
+         }
+-        const bool download = image.HasGpuValidData();
+-        if (download && (!pressured || !image.CanBeDownloaded())) {
++        // PS4 Runtime research, 28 December 2026: this used to wait for the GPU twice whenever it
++        // evicted a rendered image. Cards with 4 GB evict all the time, so frames took up to 0.1
++        // seconds. Images now leave in the background, and one whose contents were already sent to
++        // guest memory, such as an unpacked texture, is not sent again.
++        const bool is_saved = image.usage.storage && !image.usage.render_target &&
++                              image.alias_generation != 0 &&
++                              image.saved_generation == image.alias_generation;
++        bool download = image.HasGpuValidData() && !is_saved;
++        if (download &&
++            (!pressured || !image.CanBeDownloaded() ||
++             readback_bytes + queued_bytes + image.info.guest_size > MAX_READBACK_BYTES)) {
+             return false;
+         }
++        if (download && True(image.flags & ImageFlagBits::MaybeGpuDirty)) {
++            // A buffer may have replaced the image. Ask for its contents now and look at them in
++            // a later frame. The image stays usable until then.
++            if (image.gc_read_tick == 0) {
++                --num_deletions;
++                buffer_cache.ReadMemory(image.info.guest_address, image.info.guest_size, false,
++                                        true, true);
++                image.gc_read_tick = scheduler.CurrentTick();
++                return false;
++            }
++            if (!scheduler.IsFree(image.gc_read_tick)) {
++                return false;
++            }
++            scheduler.PopPendingOperations();
++            const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
++            download = image.gpu_hash == XXH3_64bits(addr, image.info.guest_size);
++        }
+         --num_deletions;
+         const auto image_id = slot_images.GetSlotId(image);
+         if (download) {
+             UntrackImage(image_id);
+             UnregisterImage(image_id);
+-            if (True(image.flags & ImageFlagBits::MaybeGpuDirty)) {
+-                buffer_cache.ReadMemory(image.info.guest_address, image.info.guest_size, false,
+-                                        true, true);
+-                maybe_download.push_back(image_id);
+-            } else {
+-                download_queue.push_back(image_id);
+-            }
++            queued_bytes += image.info.guest_size;
++            download_queue.push_back(image_id);
+         } else {
+             FreeImage(image_id);
+         }
+@@ -1331,34 +1359,18 @@ void TextureCache::GarbageCollectImages() {
+         image_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+     }
+ 
+-    if (!maybe_download.empty()) {
+-        // wait for memory reads to finish
+-        scheduler.Finish();
+-        scheduler.PopPendingOperations();
+-
+-        for (const auto& image_id : maybe_download) {
+-            const auto& image = slot_images[image_id];
+-            const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
+-            const u64 hash = XXH3_64bits(addr, image.info.guest_size);
+-            if (image.gpu_hash == hash) {
+-                download_queue.push_back(image_id);
+-            } else {
+-                DeleteImage(image_id);
+-            }
+-        }
+-    }
+-
++    bool has_shared_pages = false;
+     for (const auto& image_id : download_queue) {
+-        buffer_cache.ReadEdgeImagePages(slot_images[image_id]);
++        has_shared_pages |= buffer_cache.ReadEdgeImagePages(slot_images[image_id]);
+     }
+     for (const auto& image_id : download_queue) {
+-        DownloadImageMemory(image_id, DownloadMemoryFlags::DiscardBufferCache);
++        DownloadImageMemory(image_id, DownloadMemoryFlags::DiscardBufferCache |
++                                          DownloadMemoryFlags::Background);
+     }
+-
+-    if (!download_queue.empty()) {
+-        // We need to make downloads synchronous. It is possible that the contents
+-        // of the image are requested before they are downloaded in which case
+-        // outdated buffer cache contents are used instead.
++    if (has_shared_pages) {
++        // The rest of these pages is still on its way from a buffer, and the buffer cache would
++        // load them too early.
++        ++readback_stats.waited;
+         scheduler.Finish();
+         scheduler.PopPendingOperations();
+     }

@@ -1,0 +1,359 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index abd4c19..9602720 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1231,6 +1231,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+                src/video_core/page_manager.h
+                src/video_core/graphics_thread_profile.cpp
+                src/video_core/graphics_thread_profile.h
++               src/video_core/guest_data.h
+                src/video_core/repeated_work.h
+                src/video_core/renderdoc.cpp
+                src/video_core/renderdoc.h
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index 593ca3c..cc5b8cf 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -5,12 +5,14 @@
+ #include "common/assert.h"
+ #include "common/debug.h"
+ #include "common/elf_info.h"
++#include "common/scope_exit.h"
+ #include "core/emulator_settings.h"
+ #include "core/file_sys/fs.h"
+ #include "core/libraries/kernel/memory.h"
+ #include "core/libraries/kernel/orbis_error.h"
+ #include "core/libraries/kernel/process.h"
+ #include "core/memory.h"
++#include "video_core/guest_data.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ 
+ namespace Core {
+@@ -180,6 +182,9 @@ bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
+     if (vmas_to_write.empty()) {
+         return false;
+     }
++    SCOPE_EXIT {
++        VideoCore::GuestData::MayChange();
++    };
+ 
+     for (auto& vma : vmas_to_write) {
+         auto start_in_vma = std::max<VAddr>(virtual_addr, vma.base) - vma.base;
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 688f6cf..a2206f7 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -21,6 +21,7 @@
+ #include "video_core/amdgpu/pm4_cmds.h"
+ #include "video_core/graphics_thread_profile.h"
+ #include "video_core/graphics_thread_time.h"
++#include "video_core/guest_data.h"
+ #include "video_core/renderdoc.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ 
+@@ -93,9 +94,44 @@ void Liverpool::ProcessCommands() {
+             --num_commands;
+         }
+         callback();
++        VideoCore::GuestData::MayChange();
+     }
+ }
+ 
++/// Packets after which a draw may find new contents in memory it read before: writes by the GPU,
++/// cache flushes, and signals to and from the processor.
++static constexpr bool SynchronizesMemory(PM4ItOpcode opcode) {
++    switch (opcode) {
++    case PM4ItOpcode::EventWrite:
++    case PM4ItOpcode::EventWriteEos:
++    case PM4ItOpcode::EventWriteEop:
++    case PM4ItOpcode::ReleaseMem:
++    case PM4ItOpcode::AcquireMem:
++    case PM4ItOpcode::DmaData:
++    case PM4ItOpcode::WriteData:
++    case PM4ItOpcode::CopyData:
++    case PM4ItOpcode::MemSemaphore:
++    case PM4ItOpcode::WaitRegMem:
++    case PM4ItOpcode::Rewind:
++    case PM4ItOpcode::PfpSyncMe:
++    case PM4ItOpcode::StrmoutBufferUpdate:
++    case PM4ItOpcode::GetLodStats:
++        return true;
++    default:
++        return false;
++    }
++}
++
++/// Starts a new epoch before and after such a packet: it can read memory as well as write it.
++static void NoteSynchronization(PM4ItOpcode opcode) {
++    static bool previous = false;
++    const bool current = SynchronizesMemory(opcode);
++    if (current || previous) {
++        VideoCore::GuestData::MayChange();
++    }
++    previous = current;
++}
++
+ /// Set when a queue was resumed only to find that the label it waits for is still not written.
+ static bool only_polled = false;
+ 
+@@ -141,6 +177,7 @@ void Liverpool::Process(std::stop_token stoken) {
+             }
+             only_polled = false;
+             const auto resumed_at = std::chrono::steady_clock::now();
++            VideoCore::GuestData::MayChange(); // Another submission, or a wait that is over
+             task.resume();
+             if (only_polled) {
+                 // The queue did nothing but test a label the game has yet to write.
+@@ -213,6 +250,9 @@ Liverpool::Task Liverpool::ProcessCeUpdate(std::span<const u32> ccb) {
+             const auto* dump_const = reinterpret_cast<const PM4DumpConstRam*>(header);
+             memcpy(dump_const->Address<void*>(),
+                    cblock.constants_heap.data() + dump_const->Offset(), dump_const->Size());
++            using namespace VideoCore::GuestData;
++            constant_engine_writes.Add(dump_const->Address<VAddr>(), dump_const->Size(),
++                                       epoch.load(std::memory_order_relaxed));
+             break;
+         }
+         case PM4ItOpcode::IncrementCeCounter: {
+@@ -288,6 +328,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+         case 3:
+             const u32 count = header->type3.NumWords();
+             const PM4ItOpcode opcode = header->type3.opcode;
++            NoteSynchronization(opcode);
+             switch (opcode) {
+             case PM4ItOpcode::Nop: {
+                 const auto* nop = reinterpret_cast<const PM4CmdNop*>(header);
+@@ -984,6 +1025,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+         }
+ 
+         const PM4ItOpcode opcode = header->type3.opcode;
++        NoteSynchronization(opcode);
+ 
+         const auto* it_body = reinterpret_cast<const u32*>(header) + 1;
+         switch (opcode) {
+diff --git a/src/video_core/buffer_cache/buffer.h b/src/video_core/buffer_cache/buffer.h
+index 1f6b871..31fdb1a 100644
+--- a/src/video_core/buffer_cache/buffer.h
++++ b/src/video_core/buffer_cache/buffer.h
+@@ -125,6 +125,8 @@ struct Buffer {
+     VAddr cpu_addr = 0;
+     size_t size_bytes = 0;
+     std::span<u8> mapped_data{};
++    /// Draws only read what the host wrote here, so no two accesses ever have to be ordered.
++    bool is_host_data{};
+     bool is_coherent{};
+     MemoryType mem_type{MemoryType::DeviceLocal};
+     UniqueBuffer buffer;
+diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
+index b5abc46..e0d746f 100644
+--- a/src/video_core/buffer_cache/buffer_cache.cpp
++++ b/src/video_core/buffer_cache/buffer_cache.cpp
+@@ -2,6 +2,8 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include <array>
++#include <cstring>
+ #include <magic_enum/magic_enum.hpp>
+ #include <xxhash.h>
+ 
+@@ -13,6 +15,7 @@
+ #include "video_core/buffer_cache/buffer_cache.h"
+ #include "video_core/buffer_cache/memory_tracker.h"
+ #include "video_core/buffer_cache/region_definitions.h"
++#include "video_core/graphics_thread_time.h"
+ #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_runtime.h"
+@@ -75,6 +78,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
+       stream_buffer{instance, scheduler, MemoryType::Stream, STREAM_BUFFER_SIZE},
+       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
+       memory_semaphore{instance} {
++    stream_buffer.is_host_data = true;
+     const vk::BufferCreateInfo probe_ci = {
+         .flags =
+             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency,
+@@ -218,6 +222,27 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+     const bool is_written = True(flags & ObtainBufferFlags::IsWritten);
+     const bool is_texel_buffer = True(flags & ObtainBufferFlags::IsTexelBuffer);
+     const bool skip_stream_buffer = True(flags & ObtainBufferFlags::IgnoreStreamBuffer);
++    // PS4 Runtime research, 29 December 2026: fights in God of War III copied 13,000 small ranges
++    // for each frame. Several shader stages, objects and passes use the same ones, so a copy made
++    // since the last synchronization is used again. Everything that could make another path
++    // necessary below, such as a write by the GPU, starts a new epoch.
++    const u64 epoch = GuestData::epoch.load(std::memory_order_acquire) + scheduler.CurrentTick();
++    const decltype(stream_copies)::Key stream_key{device_addr, size};
++    const bool can_reuse = !is_written && !skip_stream_buffer && size <= STREAM_THRESHOLD &&
++                           GraphicsThread::is_current && reuse_check.IsAllowed() &&
++                           !GuestData::constant_engine_writes.Overlaps(
++                               device_addr, size, GuestData::epoch.load(std::memory_order_relaxed));
++    if (can_reuse) {
++        if (const u64* offset = stream_copies.Find(stream_key, epoch);
++            offset && (!reuse_check.IsDue() || IsSameData(device_addr, size, *offset))) {
++            ++streamed.reused;
++            streamed.reused_bytes += size;
++            return {&stream_buffer, *offset};
++        }
++    }
++    if (is_written) {
++        GuestData::MayChange();
++    }
+     // Uploads and GPU writes are tracked per page, so whole pages need the newest contents.
+     const VAddr pending_start = PageManager::GetPageAddr(device_addr);
+     const VAddr pending_end = PageManager::GetNextPageAddr(device_addr + size - 1);
+@@ -228,8 +253,11 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+         const auto [data, offset] = stream_buffer.Map(size, instance.UniformMinAlignment());
+         memory->CopySparseMemory(device_addr, data, size);
+         stream_buffer.Commit();
+-        ++num_streamed;
+-        streamed_bytes += size;
++        ++streamed.copied;
++        streamed.copied_bytes += size;
++        if (can_reuse) {
++            stream_copies.Store(stream_key, offset, epoch);
++        }
+         return {&stream_buffer, offset};
+     }
+     const u64 first_block = device_addr >> block_shift;
+@@ -260,6 +288,22 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
+     return {arena, arena->Offset(device_addr)};
+ }
+ 
++bool BufferCache::IsSameData(VAddr device_addr, u32 size, u64 offset) {
++    std::array<u8, STREAM_THRESHOLD> now;
++    memory->CopySparseMemory(device_addr, now.data(), size);
++    const bool is_same =
++        std::memcmp(now.data(), stream_buffer.mapped_data.data() + offset, size) == 0;
++    reuse_check.Result(is_same);
++    if (!is_same) {
++        LOG_WARNING(
++            Render_Vulkan,
++            "A copy of {} bytes at {:#x} was out of date, {} of {} until copies are no longer "
++            "reused",
++            size, device_addr, reuse_check.Different(), reuse_check.MaxDifferent);
++    }
++    return is_same;
++}
++
+ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
+     if (IsRegionGpuModified(device_addr, size)) {
+         return ObtainBuffer(device_addr, size);
+@@ -285,6 +329,7 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
+ }
+ 
+ void BufferCache::MarkRegionAsGpuModified(VAddr addr, size_t size) {
++    GuestData::MayChange();
+     texture_cache.MarkAsMaybeGpuDirty(addr, size);
+     memory_tracker->MarkRegionAsGpuModified(addr, size);
+     gpu_modified_ranges.Add(addr, size);
+diff --git a/src/video_core/buffer_cache/buffer_cache.h b/src/video_core/buffer_cache/buffer_cache.h
+index 2024487..6e57e9a 100644
+--- a/src/video_core/buffer_cache/buffer_cache.h
++++ b/src/video_core/buffer_cache/buffer_cache.h
+@@ -13,7 +13,9 @@
+ #include "video_core/buffer_cache/buffer.h"
+ #include "video_core/buffer_cache/fault_manager.h"
+ #include "video_core/buffer_cache/range_set.h"
++#include "video_core/guest_data.h"
+ #include "video_core/renderer_vulkan/vk_semaphore.h"
++#include "video_core/repeated_work.h"
+ #include "video_core/texture_cache/image.h"
+ 
+ namespace AmdGpu {
+@@ -114,8 +116,11 @@ public:
+     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
+ 
+     /// Small buffers copied for draws since the last call, and their size.
+-    [[nodiscard]] std::pair<u64, u64> TakeStreamed() noexcept {
+-        return {std::exchange(num_streamed, 0), std::exchange(streamed_bytes, 0)};
++    struct Streamed {
++        u64 copied, copied_bytes, reused, reused_bytes;
++    };
++    [[nodiscard]] Streamed TakeStreamed() noexcept {
++        return std::exchange(streamed, {});
+     }
+ 
+     /// Return true when a region is modified from the CPU
+@@ -169,8 +174,12 @@ private:
+     std::unique_ptr<MemoryTracker> memory_tracker;
+ 
+     StreamBuffer stream_buffer;
+-    u64 num_streamed{};
+-    u64 streamed_bytes{};
++    /// Whether the copy at this offset still has what the game's memory holds.
++    [[nodiscard]] bool IsSameData(VAddr device_addr, u32 size, u64 offset);
++
++    Streamed streamed{};
++    AnswerTable<2, u64, 4096> stream_copies; ///< Where in stream_buffer a range already is
++    GuestData::ReuseCheck reuse_check;
+     Buffer gds_buffer;
+     std::unique_ptr<Buffer> null_index_buffer;
+     RangeSet gpu_modified_ranges;
+diff --git a/src/video_core/renderer_vulkan/vk_runtime.cpp b/src/video_core/renderer_vulkan/vk_runtime.cpp
+index 7fcaaa5..8bdc28d 100644
+--- a/src/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/src/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -744,6 +744,9 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
+ 
+ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
+                                bool check_read_access) {
++    if (handle->is_host_data) {
++        return false;
++    }
+     MakeCurrent(handle);
+     bool has_access = resource->write_ranges.Overlaps(offset, offset + size);
+     if (check_read_access && !has_access) {
+@@ -754,6 +757,10 @@ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64
+ 
+ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
+                            vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access) {
++    if (handle->is_host_data) {
++        memory_barrier.srcStageMask |= src_stage;
++        return;
++    }
+     MakeCurrent(handle);
+ 
+     const Interval range = {
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 705ac7c..667a613 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -13,6 +13,7 @@
+ #include "core/memory.h"
+ #include "video_core/buffer_cache/buffer_cache.h"
+ #include "video_core/graphics_thread_time.h"
++#include "video_core/guest_data.h"
+ #include "video_core/page_manager.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+@@ -130,6 +131,7 @@ void TextureCache::StartReadback(VAddr addr, u64 size, const Vulkan::StagingBuff
+         readbacks.push_back(readback);
+         num_readbacks.store(static_cast<u32>(readbacks.size()), std::memory_order_release);
+     }
++    GuestData::MayChange();
+     readback_bytes += size;
+     ++readback_stats.started;
+     readback_stats.bytes += size;
+@@ -226,17 +228,20 @@ void TextureCache::CountUpload(Image& image) {
+     const auto now = std::chrono::steady_clock::now();
+     if (now - upload_stats.since >= 10s) {
+         const auto megabytes = [](u64 bytes) { return static_cast<double>(bytes) / 1_MB; };
+-        const auto [streamed, streamed_bytes] = buffer_cache.TakeStreamed();
++        const auto streamed = buffer_cache.TakeStreamed();
+         LOG_INFO(Render_Vulkan,
+                  "Textures from the game: {} new, {:.1f} MB; {} back after they left for space, "
+                  "{:.1f} MB; {} back after another replaced them, {:.1f} MB; {} again, {:.1f} MB, "
+-                 "most often {}; {} MB of video memory used; {} small buffers copied, {:.1f} MB",
++                 "most often {}; {} MB of video memory used; {} small buffers copied, {:.1f} MB, "
++                 "and {} reused, "
++                 "{:.1f} MB",
+                  upload_stats.first.count, megabytes(upload_stats.first.bytes),
+                  upload_stats.evicted.count, megabytes(upload_stats.evicted.bytes),
+                  upload_stats.replaced.count, megabytes(upload_stats.replaced.bytes),
+                  upload_stats.again.count, megabytes(upload_stats.again.bytes),
+                  upload_stats.most.empty() ? "none" : upload_stats.most, total_used_memory / 1_MB,
+-                 streamed, megabytes(streamed_bytes));
++                 streamed.copied, megabytes(streamed.copied_bytes), streamed.reused,
++                 megabytes(streamed.reused_bytes));
+         upload_stats = {.since = now};
+     }
+ }

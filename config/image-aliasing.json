@@ -1,0 +1,133 @@
+{
+  "schema_version": 2,
+  "description": "Research engine for God of War III Remastered: layers over the strict patch, applied in order. The first lets images that share guest memory exchange their newest GPU contents (adapted from cuesta4's shadPS4 fork); the second creates scene pipelines on worker threads; the third logs the frame rate and freezes; the fourth stops a warning that was formatted over a thousand times a frame and logs what the graphics thread waits for. The fifth reads images back to the game without stopping; the sixth limits that to single values, because delayed textures were corrupted. Not a release approval.",
+  "base": {
+    "upstream_revision": "e6c79a5fe0ea2f3d03fcb9c5c50cf61af063f3f5",
+    "patch_sha256": "1927fd9f7a4abdc455c3b1bfc60235699146f245d6370cd9afa0611acb68ecce",
+    "audit_header_sha256": "9a0a4e6e9b6daf002c406cd3ea65d311e2122dd07e0ce936c735178c2ac52f5f",
+    "services_header_sha256": "53cbd00996671231703957bcc91a0cb54ef54d187d065c4bc5cf34e0fad5025b",
+    "aac_header_sha256": "c8f36f4e28c2accf95c51d94e9d6589414b93b05edd42c1042fd06d450c0045d",
+    "expected_patched_tree": "854265c186681c230ae049e86ba7cb335e6c20ea"
+  },
+  "layers": [
+    {
+      "patch_path": "research/shadps4/image-aliasing.patch",
+      "patch_sha256": "3b314ad38bf0c651b5205b390597585bf262a873c4b18a854b3ef07521cdaac5",
+      "header_path": "research/shadps4/image_aliasing.h",
+      "header_target": "src/video_core/texture_cache/image_aliasing.h",
+      "header_sha256": "68e0ce5b2649797646ba7107e42ecc09e5859b8a48779805d82f3441b977cf17",
+      "expected_tree": "356dc3df8097171b1b0cc4b672a9826a231bfb28"
+    },
+    {
+      "patch_path": "research/shadps4/background-pipelines.patch",
+      "patch_sha256": "2082f1673cd1b8407b1a921385b381b93d45e5eef97093bf40329b668fd4dc15",
+      "expected_tree": "ab54f1cec422c4464facdcad58d5a1fe97ee9510"
+    },
+    {
+      "patch_path": "research/shadps4/frame-rate-log.patch",
+      "patch_sha256": "f25ccbd54056f29d2e041fd70a18262c3ed09292efdc6b96f6043b8b4c44485c",
+      "header_path": "research/shadps4/frame_stats.h",
+      "header_target": "src/core/libraries/videoout/frame_stats.h",
+      "header_sha256": "a196f6ef14c24842171a60c1b1068723be800fdd02aa26b273b9982393f1bfeb",
+      "expected_tree": "692dae49cedd392f8685fd163a4efc96ee81dbfc"
+    },
+    {
+      "patch_path": "research/shadps4/graphics-thread-cost.patch",
+      "patch_sha256": "be3ed481f3558d63da35e69ba0664c8bc4df7015d83853a6261a7c80ee89550a",
+      "header_path": "research/shadps4/graphics_thread_time.h",
+      "header_target": "src/video_core/graphics_thread_time.h",
+      "header_sha256": "5a7910dde20b86c20cfd1aef8532514ea25a118c52afd90d7e550edb087738b9",
+      "expected_tree": "a9741fc38790461d6c22705b1d85945475a5ad79"
+    },
+    {
+      "patch_path": "research/shadps4/background-readback.patch",
+      "patch_sha256": "ea82b08d69e3f50209f8fe871acad9c85151f504b9366294b3b7c2b446b3501a",
+      "expected_tree": "cb7aecd82435a054c134f2895296ecc6e917f7f3"
+    },
+    {
+      "patch_path": "research/shadps4/texture-readback-fix.patch",
+      "patch_sha256": "374e5a7d1200e16a7d0c4b6141b8b78f722f39faad89a6a4214845954d68d6e6",
+      "expected_tree": "d798b406424814d88f7b963a2dfdc3594b096459"
+    },
+    {
+      "patch_path": "research/shadps4/frame-trace.patch",
+      "patch_sha256": "e68dece265791ec8fca52fa18e90e13db4f6e38af524ed2b9be14aa7b572672c",
+      "header_path": "research/shadps4/frame_trace.h",
+      "header_target": "src/video_core/frame_trace.h",
+      "header_sha256": "ce04e50c0879cf63b81265ef28b71ef0d0539b7f8c1dc082fb04a4a2541b29fb",
+      "expected_tree": "8dc144c40fd99d7ad1f2fb1797c9bb2ad30bf75c"
+    },
+    {
+      "patch_path": "research/shadps4/unused-depth.patch",
+      "patch_sha256": "1e65067c4483379c96b757aad38424dafaa1f4607a2847504e62e5e84882aa2b",
+      "header_path": "research/shadps4/vk_depth_stencil_state.h",
+      "header_target": "src/video_core/renderer_vulkan/vk_depth_stencil_state.h",
+      "header_sha256": "2a469b81c3cedc208a25ec445445873a7f162d9b3992fda1661358741a1d5666",
+      "expected_tree": "df00b0463f53cd05296d03ef8ccb88f84ef7e7b4"
+    },
+    {
+      "patch_path": "research/shadps4/recurring-readback.patch",
+      "patch_sha256": "6149c51396403fb4c8622ca97d3d0d6920633b796437ce777f9e9630025d4770",
+      "header_path": "research/shadps4/image_readback.h",
+      "header_target": "src/video_core/texture_cache/image_readback.h",
+      "header_sha256": "cfeba3bfc6dcb26ea25dfe23d48476822db178f94ec2b7ec0a413751af90b9e0",
+      "expected_tree": "a7334fcdeaa675ec28e5bcaed50cbeb92a0af0b7"
+    },
+    {
+      "patch_path": "research/shadps4/shared-readback.patch",
+      "patch_sha256": "6f39d1d37aff33cf37cf36b630c4c7d469078264ba660d95f996f5a6ebfcf29b",
+      "header_path": "research/shadps4/readback_pages.h",
+      "header_target": "src/video_core/texture_cache/readback_pages.h",
+      "header_sha256": "bb70bc07c95201405f2f79def75291dc59bea3ed8402263aa434a39dda29145d",
+      "expected_tree": "a3fb73f968dbc7417cbbaf84f82c45b259737c65"
+    },
+    {
+      "patch_path": "research/shadps4/background-eviction.patch",
+      "patch_sha256": "483a64d7b907cd02db103d1f750ad8110d6b4998653f4a2cbe262db0b7ae800e",
+      "expected_tree": "51f0e01327edf49d422c4c0c864f858715eb163a"
+    },
+    {
+      "patch_path": "research/shadps4/memory-limits.patch",
+      "patch_sha256": "334cdad9ab90032830205f7fb727f60840671c6ee1cc65f3c4c16d8fe141503e",
+      "header_path": "research/shadps4/graphics_thread_profile.h",
+      "header_target": "src/video_core/graphics_thread_profile.h",
+      "header_sha256": "292cedb5cd1939ed45ea38c27696b11e7d4433f8ba6049b4d5375e4e94d95389",
+      "expected_tree": "befe085a66b871bac8cd0202bd20ecb40c92c06b"
+    },
+    {
+      "patch_path": "research/shadps4/repeated-work.patch",
+      "patch_sha256": "fa6f0afca1e593f303d5a6f7a4b85d47291396bc13837849305c7ed3cf6e3d0b",
+      "header_path": "research/shadps4/repeated_work.h",
+      "header_target": "src/video_core/repeated_work.h",
+      "header_sha256": "8a2db190bf8683f5e2fc9719a9333f62697ef55e1053fff49c49dbaf1765a845",
+      "expected_tree": "3cf43370afc13afb4e239c759b9bb483b2a3fe7c"
+    },
+    {
+      "patch_path": "research/shadps4/texture-residency.patch",
+      "patch_sha256": "bfbe2c303ec2246d08f6e1b28bd16a853a684e5978b440b22fbbbedefb222eda",
+      "expected_tree": "61b837d4635863c06f144242d12dadf152fcba22"
+    },
+    {
+      "patch_path": "research/shadps4/copy-reuse.patch",
+      "patch_sha256": "e53e926e03a4c41f805afa817578b3ca7305c0cf0f521a0c8df1374761e59d1e",
+      "header_path": "research/shadps4/guest_data.h",
+      "header_target": "src/video_core/guest_data.h",
+      "header_sha256": "1487b12b9ec0457cad69a51187d63342aa0418664447f72c5303208fd0a08548",
+      "expected_tree": "0953fcb8ee3d568e934d5af5778b1d9cbb4f1c7f"
+    },
+    {
+      "patch_path": "research/shadps4/reuse-sample.patch",
+      "patch_sha256": "91dec3b916b72792cd0b77d3cf61c0e98388ef1e375f94fbfaba3412b7ddb443",
+      "expected_tree": "c4373cc9978932bab5791570c9fe36a8bad29f34"
+    },
+    {
+      "patch_path": "research/shadps4/growing-memory.patch",
+      "patch_sha256": "c35c906718e1574234d0ba041693432443c608b3d2fc346b61db4b2198bbcd61",
+      "header_path": "research/shadps4/backing_memory.h",
+      "header_target": "src/core/backing_memory.h",
+      "header_sha256": "310485e106be3f2412e698a62675bf893c55a0e14c39aad12a1ef18a3364796a",
+      "expected_tree": "c50bb03fbe4e75d4a4952bc0b37697107ea7891a"
+    }
+  ],
+  "expected_tree": "c50bb03fbe4e75d4a4952bc0b37697107ea7891a"
+}

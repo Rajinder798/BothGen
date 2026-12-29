@@ -1,0 +1,540 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4d9359e..abd4c19 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1231,6 +1231,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+                src/video_core/page_manager.h
+                src/video_core/graphics_thread_profile.cpp
+                src/video_core/graphics_thread_profile.h
++               src/video_core/repeated_work.h
+                src/video_core/renderdoc.cpp
+                src/video_core/renderdoc.h
+ )
+diff --git a/src/shader_recompiler/specialization.h b/src/shader_recompiler/specialization.h
+index 9d208bf..bfe96f4 100644
+--- a/src/shader_recompiler/specialization.h
++++ b/src/shader_recompiler/specialization.h
+@@ -98,59 +98,17 @@ struct StageSpecialization {
+             // Specialize shader on VS input number types to follow spec.
+             ForEachSharp(vs_attribs, fetch_shader_data.attributes,
+                          [this](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
+-                             using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
+-                             if (const auto step_rate = desc.GetStepRate();
+-                                 step_rate != InstanceIdType::None) {
+-                                 spec.divisor = step_rate == InstanceIdType::OverStepRate0
+-                                                    ? runtime_info.sw.vs.step_rate_0
+-                                                    : (step_rate == InstanceIdType::OverStepRate1
+-                                                           ? runtime_info.sw.vs.step_rate_1
+-                                                           : 1);
+-                             }
+-                             spec.num_class = AmdGpu::GetNumberClass(sharp.GetNumberFmt());
+-                             spec.dst_select = sharp.DstSelect();
++                             Describe(spec, desc, sharp, runtime_info);
+                          });
+         }
+         u32 binding{};
+-        ForEachSharp(binding, buffers, info->buffers,
+-                     [](auto& spec, const auto& desc, AmdGpu::Buffer sharp) {
+-                         spec.stride = sharp.GetStride();
+-                         spec.is_formatted = desc.is_formatted;
+-                         spec.swizzle_enable = sharp.swizzle_enable;
+-                         if (spec.is_formatted) {
+-                             spec.data_format = static_cast<u32>(sharp.GetDataFmt());
+-                             spec.num_format = static_cast<u32>(sharp.GetNumberFmt());
+-                             spec.dst_select = sharp.DstSelect();
+-                             spec.num_conversion = sharp.GetNumberConversion();
+-                         }
+-                         if (spec.swizzle_enable) {
+-                             spec.index_stride = sharp.index_stride;
+-                             spec.element_size = sharp.element_size;
+-                         }
+-                     });
+-        ForEachSharp(binding, images, info->images,
+-                     [&](auto& spec, const auto& desc, AmdGpu::Image sharp) {
+-                         spec.type = sharp.GetViewType(desc.is_array);
+-                         spec.is_integer = AmdGpu::IsInteger(sharp.GetNumberFmt());
+-                         spec.is_storage = desc.is_written;
+-                         if (spec.is_storage) {
+-                             spec.dst_select = sharp.DstSelect();
+-                         } else {
+-                             spec.is_srgb = sharp.GetNumberFmt() == AmdGpu::NumberFormat::Srgb;
+-                         }
+-                         spec.num_conversion = sharp.GetNumberConversion();
+-                         spec.num_bindings = desc.NumBindings(*info);
+-                     });
+-        ForEachSharp(binding, fmasks, info->fmasks,
+-                     [](auto& spec, const auto& desc, AmdGpu::Image sharp) {
+-                         spec.width = sharp.width;
+-                         spec.height = sharp.height;
+-                     });
+-        ForEachSharp(samplers, info->samplers,
+-                     [](auto& spec, const auto& desc, AmdGpu::Sampler sharp) {
+-                         spec.force_unnormalized = sharp.force_unnormalized;
+-                         spec.force_degamma = sharp.force_degamma;
+-                     });
++        const auto describe = [this](auto& spec, const auto& desc, const auto& sharp) {
++            Describe(spec, desc, sharp, *info);
++        };
++        ForEachSharp(binding, buffers, info->buffers, describe);
++        ForEachSharp(binding, images, info->images, describe);
++        ForEachSharp(binding, fmasks, info->fmasks, describe);
++        ForEachSharp(samplers, info->samplers, describe);
+ 
+         // Initialize runtime_info fields that rely on analysis in tessellation passes
+         if (info->sw_stage == SwStage::TessellationControl ||
+@@ -161,6 +119,111 @@ struct StageSpecialization {
+         }
+     }
+ 
++    static void Describe(VsAttribSpecialization& spec, const auto& desc, AmdGpu::Buffer sharp,
++                         const RuntimeInfo& runtime_info) {
++        using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
++        if (const auto step_rate = desc.GetStepRate(); step_rate != InstanceIdType::None) {
++            spec.divisor =
++                step_rate == InstanceIdType::OverStepRate0
++                    ? runtime_info.sw.vs.step_rate_0
++                    : (step_rate == InstanceIdType::OverStepRate1 ? runtime_info.sw.vs.step_rate_1
++                                                                  : 1);
++        }
++        spec.num_class = AmdGpu::GetNumberClass(sharp.GetNumberFmt());
++        spec.dst_select = sharp.DstSelect();
++    }
++
++    static void Describe(BufferSpecialization& spec, const auto& desc, AmdGpu::Buffer sharp,
++                         const Info&) {
++        spec.stride = sharp.GetStride();
++        spec.is_formatted = desc.is_formatted;
++        spec.swizzle_enable = sharp.swizzle_enable;
++        if (spec.is_formatted) {
++            spec.data_format = static_cast<u32>(sharp.GetDataFmt());
++            spec.num_format = static_cast<u32>(sharp.GetNumberFmt());
++            spec.dst_select = sharp.DstSelect();
++            spec.num_conversion = sharp.GetNumberConversion();
++        }
++        if (spec.swizzle_enable) {
++            spec.index_stride = sharp.index_stride;
++            spec.element_size = sharp.element_size;
++        }
++    }
++
++    static void Describe(ImageSpecialization& spec, const auto& desc, AmdGpu::Image sharp,
++                         const Info& info) {
++        spec.type = sharp.GetViewType(desc.is_array);
++        spec.is_integer = AmdGpu::IsInteger(sharp.GetNumberFmt());
++        spec.is_storage = desc.is_written;
++        if (spec.is_storage) {
++            spec.dst_select = sharp.DstSelect();
++        } else {
++            spec.is_srgb = sharp.GetNumberFmt() == AmdGpu::NumberFormat::Srgb;
++        }
++        spec.num_conversion = sharp.GetNumberConversion();
++        spec.num_bindings = desc.NumBindings(info);
++    }
++
++    static void Describe(FMaskSpecialization& spec, const auto&, AmdGpu::Image sharp, const Info&) {
++        spec.width = sharp.width;
++        spec.height = sharp.height;
++    }
++
++    static void Describe(SamplerSpecialization& spec, const auto&, AmdGpu::Sampler sharp,
++                         const Info&) {
++        spec.force_unnormalized = sharp.force_unnormalized;
++        spec.force_degamma = sharp.force_degamma;
++    }
++
++    /// PS4 Runtime research, 29 December 2026: the same answer as
++    /// *this == StageSpecialization{info_, runtime_info_, profile, start_}, without building the
++    /// right side. Most draws use the shader the way the draw before did.
++    /// May answer no for tessellation, whose runtime info needs the full way.
++    [[nodiscard]] bool Matches(const Info& info_, const RuntimeInfo& runtime_info_,
++                               const Backend::Bindings& start_) const {
++        if (!Valid() || info_.sw_stage == SwStage::TessellationControl ||
++            info_.sw_stage == SwStage::TessellationEval || runtime_info != runtime_info_) {
++            return false;
++        }
++        Gcn::FetchShaderData fetch{};
++        const bool has_fetch =
++            info_.sw_stage == SwStage::Vertex && Gcn::ParseFetchShader(info_, fetch);
++        if (fetch != fetch_shader_data) {
++            return false;
++        }
++        const auto same = [&info_](const auto& stored, const auto& descs, const auto& context,
++                                   bool ignore_unbound) {
++            if (stored.size() != descs.size()) {
++                return false;
++            }
++            for (size_t i = 0; i < stored.size(); ++i) {
++                std::remove_cvref_t<decltype(stored[i])> spec{};
++                if (const auto sharp = descs[i].GetSharp(info_); sharp) {
++                    Describe(spec, descs[i], sharp, context);
++                } else if (ignore_unbound) {
++                    continue;
++                }
++                if (stored[i] != spec) {
++                    return false;
++                }
++            }
++            return true;
++        };
++        if (has_fetch ? !same(vs_attribs, fetch.attributes, runtime_info_, false)
++                      : !vs_attribs.empty()) {
++            return false;
++        }
++        if (!same(fmasks, info_.fmasks, info_, false)) {
++            return false;
++        }
++        if (buffers.empty() && images.empty() && samplers.empty()) {
++            return true;
++        }
++        return start == start_ && same(buffers, info_.buffers, info_, true) &&
++               same(images, info_.images, info_, true) &&
++               same(samplers, info_.samplers, info_, false);
++    }
++
+     void ForEachSharp(auto& spec_list, auto& desc_list, auto&& func) {
+         for (const auto& desc : desc_list) {
+             auto& spec = spec_list.emplace_back();
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index dc8533c..cd439e6 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -4,6 +4,7 @@
+ #include <chrono>
+ #include <utility>
+ #include <boost/preprocessor/stringize.hpp>
++#include <immintrin.h>
+ 
+ #include "common/assert.h"
+ #include "common/debug.h"
+@@ -32,7 +33,8 @@ static const char* ccb_task_name{"CCB_TASK"};
+ static_assert(Liverpool::NumComputeRings <= MAX_NAMES);
+ 
+ #define NAME_NUM(z, n, name) BOOST_PP_STRINGIZE(name) BOOST_PP_STRINGIZE(n),
+-#define NAME_ARRAY(name, num) {BOOST_PP_REPEAT(num, NAME_NUM, name)}
++#define NAME_ARRAY(name, num)                                                                      \
++    { BOOST_PP_REPEAT(num, NAME_NUM, name) }
+ 
+ static const char* acb_task_name[] = NAME_ARRAY(ACB_TASK, MAX_NAMES);
+ 
+@@ -147,6 +149,11 @@ void Liverpool::Process(std::stop_token stoken) {
+                     std::chrono::duration_cast<std::chrono::nanoseconds>(
+                         std::chrono::steady_clock::now() - resumed_at)
+                         .count();
++                // Testing again at once takes locks and power that the game's threads could use.
++                // This is about a microsecond.
++                for (int i = 0; i < 16; ++i) {
++                    _mm_pause();
++                }
+             }
+ 
+             if (task.done()) {
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 1dfc5e2..f5bc102 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -774,6 +774,17 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
+     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
+     info.user_data = params.user_data;
+     info.RefreshFlatBuf();
++    if (program->last_used < program->modules.size()) {
++        auto& last = program->modules[program->last_used];
++        if (last.spec.Matches(info, runtime_info, binding)) {
++            info.AddBindings(binding);
++            if (auto& fetch = last.spec.fetch_shader_data; !fetch.Empty()) {
++                fetch_shader = &fetch;
++            }
++            return std::make_tuple(&info, last.module,
++                                   HashCombine(params.hash, program->last_used));
++        }
++    }
+     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
+ 
+     size_t perm_idx = program->modules.size();
+@@ -794,6 +805,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
+         perm_idx = std::distance(program->modules.begin(), it);
+         perm_hash = HashCombine(params.hash, perm_idx);
+     }
++    program->last_used = perm_idx;
+     if (auto& fetch = program->modules[perm_idx].spec.fetch_shader_data; !fetch.Empty()) {
+         fetch_shader = &fetch;
+     }
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+index d1893bf..e2d5e0d 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -5,9 +5,9 @@
+ 
+ #include <condition_variable>
+ #include <mutex>
+-#include <queue>
+ #include <thread>
+ #include <variant>
++#include <queue>
+ #include <tsl/robin_map.h>
+ #include "shader_recompiler/profile.h"
+ #include "shader_recompiler/recompiler.h"
+@@ -52,6 +52,7 @@ struct Program {
+ 
+     Shader::Info info;
+     ModuleList modules{};
++    size_t last_used{}; ///< The permutation of the draw before
+ 
+     Program() = default;
+     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
+diff --git a/src/video_core/texture_cache/image.h b/src/video_core/texture_cache/image.h
+index 637e3c2..64c7d3b 100644
+--- a/src/video_core/texture_cache/image.h
++++ b/src/video_core/texture_cache/image.h
+@@ -178,6 +178,7 @@ public:
+     ReadbackHistory readback_history;
+     u64 saved_generation{}; ///< The alias_generation that was last sent to guest memory
+     u64 gc_read_tick{};     ///< When the garbage collector asked for the buffer over this image
++    u32 num_uploads{};      ///< How often its contents came from guest memory
+     u64 lru_id{};
+     u64 tick_accessed_last{};
+     u64 cpu_hash{};
+diff --git a/src/video_core/texture_cache/image_info.cpp b/src/video_core/texture_cache/image_info.cpp
+index 5b99e73..f5dd236 100644
+--- a/src/video_core/texture_cache/image_info.cpp
++++ b/src/video_core/texture_cache/image_info.cpp
+@@ -1,6 +1,9 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <array>
++#include <memory>
++
+ #include "common/assert.h"
+ #include "core/libraries/kernel/process.h"
+ #include "core/libraries/videoout/buffer.h"
+@@ -8,6 +11,7 @@
+ #include "video_core/amdgpu/pixel_format.h"
+ #include "video_core/amdgpu/tiling.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
++#include "video_core/repeated_work.h"
+ #include "video_core/texture_cache/host_compatibility.h"
+ #include "video_core/texture_cache/image_info.h"
+ #include "video_core/texture_cache/tile.h"
+@@ -202,9 +206,35 @@ void ImageInfo::UpdateSize() noexcept {
+             return;
+         }
+     }
+-    ComputeImageSize(pitch, size.height, size.depth, resources.levels, resources.layers, num_bits,
+-                     num_samples, props.is_block, props.is_pow2, alt_tile, tile_mode, array_mode,
+-                     &guest_size, &micro_tiled_mips, mips_layout.data());
++    // PS4 Runtime research, 29 December 2026: every texture of every draw had its layout worked out
++    // again. The result depends on these values alone, so it is kept.
++    struct Layout {
++        u32 guest_size;
++        u32 micro_tiled_mips;
++        std::array<MipInfo, MAX_MIPS> mips;
++    };
++    using Layouts = AnswerTable<5, Layout, 256>;
++    static thread_local const auto layouts = std::make_unique<Layouts>();
++    const Layouts::Key key{
++        u64{pitch} << 32 | size.height,
++        u64{size.depth} << 32 | resources.levels,
++        u64{resources.layers} << 32 | num_bits,
++        u64{num_samples} << 32 | u32{props.is_block} << 2 | u32{props.is_pow2} << 1 | u32{alt_tile},
++        u64{static_cast<u32>(tile_mode)} << 32 | static_cast<u32>(array_mode),
++    };
++    const Layout* layout = layouts->Find(key);
++    if (!layout) {
++        Layout result{};
++        ComputeImageSize(pitch, size.height, size.depth, resources.levels, resources.layers,
++                         num_bits, num_samples, props.is_block, props.is_pow2, alt_tile, tile_mode,
++                         array_mode, &result.guest_size, &result.micro_tiled_mips,
++                         result.mips.data());
++        layouts->Store(key, result);
++        layout = layouts->Find(key);
++    }
++    guest_size = layout->guest_size;
++    micro_tiled_mips = layout->micro_tiled_mips;
++    mips_layout = layout->mips;
+ }
+ 
+ s32 ImageInfo::MipOf(const ImageInfo& info) const {
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 5d2de60..1725546 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -12,6 +12,7 @@
+ #include "core/emulator_settings.h"
+ #include "core/memory.h"
+ #include "video_core/buffer_cache/buffer_cache.h"
++#include "video_core/graphics_thread_time.h"
+ #include "video_core/page_manager.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+@@ -92,6 +93,13 @@ SmallVector<TextureCache::PendingCopy, 4> TextureCache::PendingReadbacks(VAddr a
+     if (num_readbacks.load(std::memory_order_acquire) == 0) {
+         return copies;
+     }
++    // Asked several times for every draw, and rarely about memory with a readback on its way. Only
++    // this thread changes the list, so it can look without the lock.
++    if (GraphicsThread::is_current && std::ranges::none_of(readbacks, [&](const auto& readback) {
++            return readback->pages.Overlaps(addr, size);
++        })) {
++        return copies;
++    }
+     std::scoped_lock lk{readbacks_mutex};
+     for (const auto& readback : readbacks) {
+         if (readback->done) {
+@@ -172,6 +180,34 @@ void TextureCache::ReleaseReadbacks() {
+     }
+ }
+ 
++void TextureCache::CountUpload(Image& image) {
++    using namespace std::chrono_literals;
++    const u64 bytes = image.info.guest_size;
++    if (image.num_uploads++ == 0) {
++        ++upload_stats.first;
++        upload_stats.first_bytes += bytes;
++    } else {
++        ++upload_stats.again;
++        upload_stats.again_bytes += bytes;
++        if (bytes * image.num_uploads > upload_stats.most_bytes) {
++            upload_stats.most_bytes = bytes * image.num_uploads;
++            upload_stats.most =
++                fmt::format("{}x{} {} at {:#x}, {} times", image.info.size.width,
++                            image.info.size.height, vk::to_string(image.info.pixel_format),
++                            image.info.guest_address, image.num_uploads);
++        }
++    }
++    const auto now = std::chrono::steady_clock::now();
++    if (now - upload_stats.since >= 10s) {
++        LOG_INFO(Render_Vulkan,
++                 "Textures from the game: {} new, {:.1f} MB; {} again, {:.1f} MB; most often {}",
++                 upload_stats.first, static_cast<double>(upload_stats.first_bytes) / 1_MB,
++                 upload_stats.again, static_cast<double>(upload_stats.again_bytes) / 1_MB,
++                 upload_stats.most.empty() ? "none" : upload_stats.most);
++        upload_stats = {.since = now};
++    }
++}
++
+ void TextureCache::WriteDuringReadback(VAddr addr, u64 size) {
+     if (num_readbacks.load(std::memory_order_acquire) == 0) {
+         return;
+@@ -796,6 +832,25 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+ 
+     ASSERT(info.guest_address != 0);
+ 
++    // PS4 Runtime research, 29 December 2026: while no image enters or leaves the cache, the same
++    // question has the same perfect match, and nothing below changes for it.
++    const decltype(exact_images)::Key key{
++        info.guest_address,
++        u64{info.guest_size} << 32 | static_cast<u32>(info.pixel_format),
++        u64{info.size.width} << 32 | info.size.height,
++        u64{info.size.depth} << 32 | static_cast<u32>(info.type) << 1 | u32{exact_fmt},
++        u64{info.resources.levels} << 32 | info.resources.layers,
++    };
++    const u64 epoch = images_epoch.load(std::memory_order_relaxed);
++    if (GraphicsThread::is_current) {
++        if (const ImageId* known = exact_images.Find(key, epoch)) {
++            Image& image = slot_images[*known];
++            image.tick_accessed_last = scheduler.CurrentTick();
++            TouchImage(image);
++            return *known;
++        }
++    }
++
+     SmallVector<ImageId, 8> image_ids;
+     ForEachImageInRegion(info.guest_address, info.guest_size,
+                          [&](ImageId image_id, Image& image) { image_ids.push_back(image_id); });
+@@ -823,6 +878,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+         }
+         image_id = cache_id;
+     }
++    const bool is_perfect = bool(image_id);
+ 
+     // Try to resolve overlaps (if any)
+     int view_mip{-1};
+@@ -864,6 +920,9 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+     Image& image = slot_images[image_id];
+     image.tick_accessed_last = scheduler.CurrentTick();
+     TouchImage(image);
++    if (is_perfect && GraphicsThread::is_current) {
++        exact_images.Store(key, image_id, epoch);
++    }
+ 
+     // If the image requested is a subresource of the image from cache record its location.
+     if (view_mip > 0) {
+@@ -1109,6 +1168,7 @@ void TextureCache::RefreshImage(Image& image) {
+         return;
+     }
+ 
++    CountUpload(image);
+     scheduler.EndRendering();
+ 
+     const auto [in_buffer, in_offset] =
+@@ -1144,6 +1204,7 @@ void TextureCache::RegisterImage(ImageId image_id) {
+     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
+                "Trying to register an already registered image");
+     image.flags |= ImageFlagBits::Registered;
++    images_epoch.fetch_add(1, std::memory_order_relaxed);
+     image.memory_usage_counter = &total_used_memory;
+     total_used_memory += Common::AlignUp(image.SizeBytes(), 1024);
+     image_lru_cache.Insert(image, gc_tick);
+@@ -1169,6 +1230,7 @@ void TextureCache::UnregisterImage(ImageId image_id) {
+     ASSERT_MSG(True(image.flags & ImageFlagBits::Registered),
+                "Trying to unregister an already unregistered image");
+     image.flags &= ~ImageFlagBits::Registered;
++    images_epoch.fetch_add(1, std::memory_order_relaxed);
+     image.memory_usage_counter = nullptr;
+     image_lru_cache.Free(image);
+     total_used_memory -= Common::AlignUp(image.SizeBytes(), 1024);
+@@ -1458,6 +1520,8 @@ void TextureCache::DeleteImage(ImageId image_id) {
+             for (const ImageViewId image_view_id : backing.image_view_ids) {
+                 slot_image_views.Erase(image_view_id);
+             }
++            const u64 bytes = backing.image.size_bytes;
++            image_disposer.Dispose(std::move(backing.image), bytes);
+         }
+         slot_images.Erase(image_id);
+     });
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index 917813a..50bd9a9 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -11,6 +11,7 @@
+ #include <mutex>
+ #include <optional>
+ #include <set>
++#include <string>
+ #include <thread>
+ #include <unordered_set>
+ #include <absl/container/flat_hash_map.h>
+@@ -24,6 +25,7 @@
+ #include "common/slot_vector.h"
+ #include "shader_recompiler/resource.h"
+ #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
++#include "video_core/repeated_work.h"
+ #include "video_core/texture_cache/blit_helper.h"
+ #include "video_core/texture_cache/image.h"
+ #include "video_core/texture_cache/image_view.h"
+@@ -417,6 +419,8 @@ private:
+         bool done{};
+     };
+ 
++    /// Reports how much texture data came from guest memory, and how much of it repeatedly.
++    void CountUpload(Image& image);
+     void StartReadback(VAddr addr, u64 size, const Vulkan::StagingBufferRef& staging);
+     void CompleteReadback(Readback& readback);
+     void CompleteAllReadbacks();
+@@ -488,6 +492,16 @@ private:
+         std::chrono::steady_clock::time_point since;
+     } readback_stats{};
+     absl::flat_hash_map<VAddr, MetaDataInfo> surface_metas;
++    /// Changes whenever an image enters or leaves the page table.
++    std::atomic<u64> images_epoch{1};
++    AnswerTable<5, ImageId, 2048> exact_images;
++    BackgroundDisposer<UniqueImage> image_disposer;
++    struct {
++        u32 first, again;
++        u64 first_bytes, again_bytes, most_bytes;
++        std::string most;
++        std::chrono::steady_clock::time_point since;
++    } upload_stats{};
+ };
+ DECLARE_ENUM_FLAG_OPERATORS(TextureCache::DownloadMemoryFlags)
+ 

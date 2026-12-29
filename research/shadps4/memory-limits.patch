@@ -1,0 +1,275 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d8e6ebf..4d9359e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1229,6 +1229,8 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+                src/video_core/cache_storage.h
+                src/video_core/page_manager.cpp
+                src/video_core/page_manager.h
++               src/video_core/graphics_thread_profile.cpp
++               src/video_core/graphics_thread_profile.h
+                src/video_core/renderdoc.cpp
+                src/video_core/renderdoc.h
+ )
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 04089c3..dc8533c 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "common/assert.h"
+ #include "common/debug.h"
++#include "common/path_util.h"
+ #include "common/polyfill_thread.h"
+ #include "common/thread.h"
+ #include "core/debug_state.h"
+@@ -17,6 +18,7 @@
+ #include "core/platform.h"
+ #include "video_core/amdgpu/liverpool.h"
+ #include "video_core/amdgpu/pm4_cmds.h"
++#include "video_core/graphics_thread_profile.h"
+ #include "video_core/graphics_thread_time.h"
+ #include "video_core/renderdoc.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+@@ -99,6 +101,8 @@ void Liverpool::Process(std::stop_token stoken) {
+     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+     gpu_id = std::this_thread::get_id();
+     VideoCore::GraphicsThread::is_current = true;
++    const VideoCore::GraphicsThread::Profiler profiler{
++        Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "graphics_thread_profile.txt"};
+ #ifdef __linux__
+     gpu_tid = gettid();
+ #endif
+diff --git a/src/video_core/graphics_thread_profile.cpp b/src/video_core/graphics_thread_profile.cpp
+new file mode 100644
+index 0000000..3a7807f
+--- /dev/null
++++ b/src/video_core/graphics_thread_profile.cpp
+@@ -0,0 +1,130 @@
++// SPDX-FileCopyrightText: 2026 Rajinder Singh
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#ifdef _WIN32
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <thread>
++#include <windows.h>
++#endif
++
++#include "video_core/graphics_thread_profile.h"
++#include "video_core/graphics_thread_time.h"
++
++namespace VideoCore::GraphicsThread {
++
++#ifdef _WIN32
++struct Profiler::Impl {
++    explicit Impl(const std::filesystem::path& path) {
++        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &target,
++                             THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, 0)) {
++            return;
++        }
++        GetCurrentThreadStackLimits(&stack_low, &stack_high);
++        file = _wfopen(path.c_str(), L"wb");
++        if (file) {
++            worker = std::jthread([this](std::stop_token stop) { Run(stop); });
++        }
++    }
++
++    ~Impl() {
++        worker = {};
++        if (file) {
++            std::fclose(file);
++        }
++        if (target) {
++            CloseHandle(target);
++        }
++    }
++
++    void Run(std::stop_token stop) {
++        const auto* program = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
++        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(program);
++        const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS64*>(program + dos->e_lfanew);
++        // The code is one section at the start; the headers before it never look like a call.
++        const std::span code{program, std::size_t{pe->OptionalHeader.BaseOfCode} +
++                                          pe->OptionalHeader.SizeOfCode};
++        const auto base = reinterpret_cast<std::uint64_t>(program);
++        const auto begin = std::chrono::steady_clock::now();
++        std::array<std::uint64_t, 512> stack;
++        for (std::uint32_t count = 1; !stop.stop_requested(); ++count) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(3));
++            if (is_waiting.load(std::memory_order_relaxed)) {
++                continue;
++            }
++            CONTEXT context{};
++            context.ContextFlags = CONTEXT_CONTROL;
++            std::size_t used = 0;
++            // Nothing between these two calls may take a lock the stopped thread could hold.
++            if (SuspendThread(target) == static_cast<DWORD>(-1)) {
++                break;
++            }
++            const bool ok = GetThreadContext(target, &context) != 0;
++            if (ok && context.Rsp >= stack_low && context.Rsp < stack_high) {
++                used = (stack_high - context.Rsp) / sizeof(std::uint64_t);
++                used = used < stack.size() ? used : stack.size();
++                std::memcpy(stack.data(), reinterpret_cast<const void*>(context.Rsp),
++                            used * sizeof(std::uint64_t));
++            }
++            ResumeThread(target);
++            if (!ok) {
++                continue;
++            }
++            const std::chrono::duration<double> at = std::chrono::steady_clock::now() - begin;
++            std::fprintf(file, "%.2f ", at.count());
++            if (context.Rip >= base && context.Rip < base + code.size()) {
++                std::fprintf(file, "%llx", context.Rip - base);
++            } else {
++                std::fprintf(file, "%s", ModuleName(context.Rip).c_str());
++            }
++            for (const std::uint32_t caller :
++                 FindCallers<6>(std::span{stack.data(), used}, base, code)) {
++                std::fprintf(file, " %x", caller);
++            }
++            std::fputc('\n', file);
++            if (count % 1024 == 0) {
++                std::fflush(file);
++            }
++        }
++    }
++
++    static std::string ModuleName(DWORD64 address) {
++        HMODULE module{};
++        char name[MAX_PATH]{};
++        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                                reinterpret_cast<LPCSTR>(address), &module) ||
++            !GetModuleFileNameA(module, name, MAX_PATH - 1)) {
++            return "unknown";
++        }
++        const char* slash = std::strrchr(name, '\\');
++        std::string result = slash ? slash + 1 : name;
++        for (char& c : result) {
++            c = c == ' ' ? '_' : c;
++        }
++        return result;
++    }
++
++    HANDLE target{};
++    ULONG_PTR stack_low{};
++    ULONG_PTR stack_high{};
++    std::FILE* file{};
++    std::jthread worker;
++};
++
++Profiler::Profiler(const std::filesystem::path& path) {
++    if (std::getenv("PS4_RUNTIME_PROFILE")) {
++        impl = std::make_unique<Impl>(path);
++    }
++}
++#else
++struct Profiler::Impl {};
++Profiler::Profiler(const std::filesystem::path&) {}
++#endif
++
++Profiler::~Profiler() = default;
++
++} // namespace VideoCore::GraphicsThread
+diff --git a/src/video_core/graphics_thread_time.h b/src/video_core/graphics_thread_time.h
+index b01f62e..c125062 100644
+--- a/src/video_core/graphics_thread_time.h
++++ b/src/video_core/graphics_thread_time.h
+@@ -17,6 +17,7 @@ enum class WaitFor : std::size_t { Game, Gpu, Display, Count };
+ 
+ inline std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(WaitFor::Count)> waited_ns{};
+ inline thread_local bool is_current = false;
++inline std::atomic<bool> is_waiting{}; ///< Whether that thread is held up right now
+ 
+ /// Adds the time until the end of the scope. Does nothing on other threads.
+ class WaitScope {
+@@ -24,10 +25,12 @@ public:
+     explicit WaitScope(WaitFor reason_) : reason{reason_} {
+         if (is_current) {
+             start = std::chrono::steady_clock::now();
++            is_waiting.store(true, std::memory_order_relaxed);
+         }
+     }
+     ~WaitScope() {
+         if (is_current) {
++            is_waiting.store(false, std::memory_order_relaxed);
+             const auto elapsed = std::chrono::steady_clock::now() - start;
+             waited_ns[static_cast<std::size_t>(reason)] +=
+                 std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 4549c7a..5d2de60 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -59,23 +59,16 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
+         return;
+     }
+ 
+-    const s64 device_local_memory = static_cast<s64>(instance.GetTotalMemoryBudget());
+-    const s64 min_spacing_expected = device_local_memory - 1_GB;
+-    const s64 min_spacing_critical = device_local_memory - 512_MB;
+-    const s64 mem_threshold = std::min<s64>(device_local_memory, TARGET_GC_THRESHOLD);
+-    const s64 min_vacancy_expected = (6 * mem_threshold) / 10;
+-    const s64 min_vacancy_critical = (2 * mem_threshold) / 10;
+-    const s64 min_pressure_floor =
+-        std::clamp<s64>(device_local_memory / 4, 256_MB, DEFAULT_PRESSURE_GC_MEMORY);
+-    const s64 min_critical_floor =
+-        std::clamp<s64>(device_local_memory / 2, 512_MB, DEFAULT_CRITICAL_GC_MEMORY);
+-    pressure_gc_memory = static_cast<u64>(
+-        std::max<s64>(std::min(device_local_memory - min_vacancy_expected, min_spacing_expected),
+-                      min_pressure_floor));
+-    critical_gc_memory = static_cast<u64>(
+-        std::max<s64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
+-                      min_critical_floor));
+-    trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
++    // PS4 Runtime research, 28 December 2026: on a 4 GB card these limits were so low that images
++    // left as soon as 1.2 GB were in use. God of War III then moved 17 GB in 18 minutes, with more
++    // than half of the card unused. Nothing leaves now while half of the budget is free.
++    const u64 budget = instance.GetTotalMemoryBudget();
++    trigger_gc_memory = budget / 100 * 50;
++    pressure_gc_memory = budget / 100 * 65;
++    critical_gc_memory = budget / 100 * 82;
++    LOG_INFO(Render_Vulkan, "Video memory: {} MB to use, images leave from {}, {} and {} MB",
++             budget / 1_MB, trigger_gc_memory / 1_MB, pressure_gc_memory / 1_MB,
++             critical_gc_memory / 1_MB);
+ }
+ 
+ TextureCache::~TextureCache() = default;
+@@ -1287,7 +1280,7 @@ void TextureCache::GarbageCollectImages() {
+     const auto configure = [&](bool allow_aggressive) {
+         pressured = total_used_memory >= pressure_gc_memory;
+         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
+-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
++        ticks_to_destroy = aggresive ? 30 : pressured ? 120 : 600; // Frames without use
+         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
+         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+     };
+@@ -1296,9 +1289,9 @@ void TextureCache::GarbageCollectImages() {
+             return true;
+         }
+         // PS4 Runtime research, 28 December 2026: this used to wait for the GPU twice whenever it
+-        // evicted a rendered image. Cards with 4 GB evict all the time, so frames took up to 0.1
+-        // seconds. Images now leave in the background, and one whose contents were already sent to
+-        // guest memory, such as an unpacked texture, is not sent again.
++        // evicted a rendered image, so frames took up to 0.1 seconds. Images now leave in the
++        // background, and one whose contents were already sent to guest memory, such as an unpacked
++        // texture, is not sent again.
+         const bool is_saved = image.usage.storage && !image.usage.render_target &&
+                               image.alias_generation != 0 &&
+                               image.saved_generation == image.alias_generation;
+diff --git a/src/video_core/texture_cache/texture_cache.h b/src/video_core/texture_cache/texture_cache.h
+index 1ae1929..917813a 100644
+--- a/src/video_core/texture_cache/texture_cache.h
++++ b/src/video_core/texture_cache/texture_cache.h
+@@ -47,7 +47,6 @@ class PageManager;
+ class TextureCache {
+     static constexpr s64 DEFAULT_PRESSURE_GC_MEMORY = 1_GB + 512_MB;
+     static constexpr s64 DEFAULT_CRITICAL_GC_MEMORY = 3_GB;
+-    static constexpr s64 TARGET_GC_THRESHOLD = 8_GB;
+ 
+     struct BucketEntry {
+         u32 key;
