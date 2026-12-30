@@ -179,7 +179,12 @@ at 27.1 FPS on average and about 96% of the game's real speed. The logos and tit
   against true frames the result stays within 0.1 dB, once 1.1 dB at 44 dB. Its cost in the game is not measured yet.
 
 The graphics card is the limit, at 87 degrees and 1,370 to 1,600 MHz. So the lowest picture size is now 1024x576, 64% of the pixels of
-1280x720. Not run in the game yet, and the picture will be softer.
+1280x720.
+
+Twelfth run, the same day, 861 seconds, closed normally, with both: the snow level ran at 29.4 FPS on average (27.1 before) and 98% of
+its real speed, and Sky Garden, played to its end afterwards, at 23.9 and 91%. The graphics card had slowed to about 1,280 MHz by then. Without the extra frames the game was
+again about 8% faster in the middle of the turns that had no loading in them, although they needed half the texture reads. The reason was not the graphics card's work:
+frame generation let the game run no faster than about 31 to 36 FPS. See [frame generation](frame-generation.md).
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

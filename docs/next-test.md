@@ -1,8 +1,8 @@
 # What to test next
 
-Written on 30 December 2026, after the run in which the snow level was played to its end.
+Written on 30 December 2026, after the run in which the snow level and Sky Garden were played to their ends.
 
-## A. Astro Bot with a smaller picture and cheaper extra frames
+## A. Astro Bot with frame generation that does not hold it back
 
 1. Close the app and open it again. The engine needs no update.
 2. Let the laptop cool down, keep it plugged in with its back raised, and choose its fastest fan mode.

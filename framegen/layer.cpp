@@ -157,6 +157,74 @@ private:
 #endif
 };
 
+/// Wakes a thread at a point in time, or before when something happens.
+class Alarm {
+public:
+#ifdef _WIN32
+    Alarm()
+        : timer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                       TIMER_ALL_ACCESS)},
+          rung{CreateEventW(nullptr, FALSE, FALSE, nullptr)} {}
+    ~Alarm() {
+        for (const HANDLE handle : {timer, rung}) {
+            if (handle) {
+                CloseHandle(handle);
+            }
+        }
+    }
+    void Ring() const {
+        SetEvent(rung);
+    }
+    void Wait(std::optional<Clock::time_point> until) const {
+        const std::array<HANDLE, 2> both{rung, timer};
+        DWORD count = 1;
+        DWORD limit = INFINITE;
+        if (until) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(*until - Clock::now()).count();
+            LARGE_INTEGER due;
+            due.QuadPart = -(left / 100);
+            if (due.QuadPart >= 0) {
+                return;
+            }
+            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                count = 2;
+            } else {
+                limit = static_cast<DWORD>(left / 1'000'000);
+            }
+        }
+        WaitForMultipleObjects(count, both.data(), FALSE, limit);
+    }
+
+private:
+    HANDLE timer;
+    HANDLE rung;
+#else
+    void Ring() {
+        {
+            std::scoped_lock lk{mutex};
+            is_rung = true;
+        }
+        rung.notify_one();
+    }
+    void Wait(std::optional<Clock::time_point> until) {
+        std::unique_lock lk{mutex};
+        const auto is_ready = [this] { return is_rung; };
+        if (until) {
+            rung.wait_until(lk, *until, is_ready);
+        } else {
+            rung.wait(lk, is_ready);
+        }
+        is_rung = false;
+    }
+
+private:
+    std::mutex mutex;
+    std::condition_variable rung;
+    bool is_rung{};
+#endif
+};
+
 struct InstanceData {
     VkInstance handle{};
     PFN_vkGetInstanceProcAddr get{};
@@ -192,10 +260,11 @@ struct DeviceData {
 
     std::mutex queues_mutex;
     std::map<VkQueue, std::unique_ptr<QueueData>> queues;
-    VkQueue own_queue{};    ///< Where this layer works; the program's own if there is no other
-    std::uint32_t family{}; ///< Of own_queue
+    VkQueue own_queue{};    ///< Where frames are made; the program's own if there is no other
+    VkQueue show_queue{};   ///< Where they are shown; own_queue if there is no other
+    std::uint32_t family{}; ///< Of both
     std::uint32_t own_index{};
-    bool has_own_queue{};
+    std::uint32_t own_count{};
     std::atomic<VkQueue> program_queue{};
     std::atomic<bool> is_usable{};
 
@@ -253,6 +322,7 @@ public:
             is_stopping = true;
         }
         changed.notify_all();
+        alarm.Ring();
         if (worker.joinable()) {
             worker.join();
         }
@@ -308,7 +378,7 @@ public:
                      const VkSemaphore* waits, VkFence done) {
         const auto now = Clock::now();
         {
-            // One frame may wait while another is shown; more would only add delay.
+            // One frame may wait while another is worked on; more would only add delay.
             std::unique_lock lk{mutex};
             changed.wait(lk, [this] { return is_stopping || is_outdated || arrived.empty(); });
         }
@@ -334,7 +404,7 @@ public:
                 result = VK_ERROR_OUT_OF_DATE_KHR;
             }
         }
-        changed.notify_all();
+        alarm.Ring();
         return result;
     }
 
@@ -357,9 +427,26 @@ private:
         VkFence done{};
         VkSemaphore acquired{};
         bool is_running{};
+        bool is_showing{};
     };
 
-    static constexpr std::uint32_t ExtraFrames = 3; ///< The last, the one being shown, one waiting
+    /// A frame on its way to the display.
+    struct Due {
+        VkImage image;
+        bool is_made;
+        Clock::time_point at;
+    };
+
+    /// What the graphics card works on: preparing a frame, and making the one before it.
+    struct Job {
+        Arrival arrival;
+        Work_* work;
+        bool can_make;
+        Clock::time_point started;
+    };
+
+    /// The one worked on, the two before it, and one waiting.
+    static constexpr std::uint32_t ExtraFrames = 4;
 
     void Create(const VkSwapchainCreateInfoKHR& wanted) {
         const auto& instance = *device.instance;
@@ -424,9 +511,9 @@ private:
             MakeSign();
         }
         Log("Frame generation is on: %ux%u, format %d, %u frames, display mode %d with %u images, "
-            "%.0f Hz, %s queue",
+            "%.0f Hz, %u queues of its own",
             extent.width, extent.height, wanted.imageFormat, frame_count, real.presentMode, count,
-            RefreshRate(), device.has_own_queue ? "own" : "shared");
+            RefreshRate(), device.own_count);
     }
 
     /// The extra frames are timed here, so the newest frame should show as soon as it is ready.
@@ -572,7 +659,8 @@ private:
         }
         if (swapchain) {
             // Presenting and the signals for the program have no fence of their own.
-            for (const VkQueue queue : {device.own_queue, device.program_queue.load()}) {
+            for (const VkQueue queue :
+                 {device.own_queue, device.show_queue, device.program_queue.load()}) {
                 std::scoped_lock lk{device.Queue(queue).mutex};
                 vk.QueueWaitIdle(queue);
             }
@@ -599,8 +687,7 @@ private:
 
     void Work() {
         try {
-            while (const auto next = Wait()) {
-                Handle(*next);
+            while (Step()) {
             }
         } catch (const std::exception& error) {
             Log("Frame generation stopped: %s", error.what());
@@ -610,21 +697,82 @@ private:
         Report(true);
     }
 
-    std::optional<Arrival> Wait() {
-        std::unique_lock lk{mutex};
-        changed.wait(lk, [this] { return is_stopping || !arrived.empty(); });
-        if (is_stopping) {
-            return std::nullopt;
+    /// Does the one thing that comes next, or waits for it. Frames are shown at their time while the
+    /// graphics card already works on the ones after them; otherwise the game could be no faster
+    /// than all of it one after the other.
+    bool Step() {
+        std::optional<Arrival> next;
+        {
+            std::scoped_lock lk{mutex};
+            if (is_stopping) {
+                return false;
+            }
+            if (!arrived.empty()) {
+                next = arrived.front();
+            }
         }
-        return arrived.front();
+        const auto now = Clock::now();
+        if (!due.empty() && now >= due.front().at) {
+            const VkImage image = due.front().image;
+            due.pop_front();
+            Show(image);
+            Report(false);
+            return true;
+        }
+        if (job && IsDone(*job->work)) {
+            Completed();
+            return true;
+        }
+        const bool can_start = !job && next && MayStart();
+        const bool is_showing = IsShowing();
+        if (can_start && !is_showing) {
+            Start(*next);
+            return true;
+        }
+
+        std::optional<Clock::time_point> until;
+        if (!due.empty()) {
+            until = due.front().at;
+            if (*until - now < std::chrono::microseconds{500}) {
+                sleeper.Until(*until);
+                return true;
+            }
+            *until -= std::chrono::microseconds{300};
+        }
+        if (job && !until) {
+            Finish(*job->work);
+            return true;
+        }
+        if (job || can_start) {
+            // Nothing tells that the graphics card has finished, so look again soon.
+            const auto soon = now + std::chrono::microseconds{500};
+            until = until ? std::min(*until, soon) : soon;
+        }
+        alarm.Wait(until);
+        return true;
     }
 
-    void Handle(const Arrival& arrival) {
-        const auto started = Clock::now();
+    /// Only the newest frame of the game may still wait: there is room for one made frame, and the
+    /// next work gives back the frame before. With one queue even that one could not be shown at its
+    /// time while the next is made.
+    [[nodiscard]] bool MayStart() const {
+        return due.empty() || (device.show_queue != device.own_queue && due.size() == 1 &&
+                               !due.front().is_made);
+    }
+
+    /// Whether the graphics card still copies a frame to the display's images.
+    [[nodiscard]] bool IsShowing() const {
+        return std::any_of(works.begin(), works.end(), [this](const Work_& work) {
+            return work.is_showing && !IsDone(work);
+        });
+    }
+
+    void Start(const Arrival& arrival) {
         Frame& now = frames[arrival.index];
         const bool is_on = extra_frames.IsOn();
         const bool can_make = pace.Arrived(arrival.at) && last.has_value() && is_on && is_prepared;
         Work_& work = Begin();
+        const auto started = Clock::now();
         Move(work.commands, now.image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_GENERAL);
         if (is_on) {
             generator->Prepare(work.commands, now.picture);
@@ -633,42 +781,66 @@ private:
         if (can_make) {
             generator->Between(work.commands, frames[*last].picture, now.picture);
         }
-        if (last) {
-            Move(work.commands, frames[*last].image, VK_IMAGE_LAYOUT_GENERAL,
+        if (before_last) {
+            // Nothing uses it any more: it was shown, and the work on the frame after it is done.
+            Move(work.commands, frames[*before_last].image, VK_IMAGE_LAYOUT_GENERAL,
                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         }
-        Submit(work, now.drawn, {});
-        Finish(work);
-        if (last) {
-            // Everything that used the last frame has finished: this work, and showing it before.
-            for (Work_& other : works) {
-                Finish(other);
-            }
-            std::scoped_lock lk{mutex};
-            free.push_back(*last);
-        }
+        Submit(device.own_queue, work, now.drawn, {});
+        job = Job{arrival, &work, can_make, started};
         {
             std::scoped_lock lk{mutex};
             arrived.pop_front();
         }
         changed.notify_all();
-        last = arrival.index;
+    }
 
+    void Completed() {
+        Finish(*job->work);
+        const auto now = Clock::now();
+        if (before_last) {
+            {
+                std::scoped_lock lk{mutex};
+                free.push_back(*before_last);
+            }
+            changed.notify_all();
+        }
+        before_last = last;
+        last = job->arrival.index;
         ++stats.frames;
-        if (can_make) {
-            stats.milliseconds += Milliseconds{Clock::now() - started}.count();
-            const auto shown_at = Clock::now();
+        auto at = now;
+        if (!due.empty()) {
+            at = std::max(at, due.back().at + pace.Half() / 2);
+        }
+        if (job->can_make) {
+            stats.milliseconds += Milliseconds{now - job->started}.count();
+            // Shown a steady time after the game's frame came, so that both keep the game's rhythm.
+            const Milliseconds took = now - job->arrival.at;
+            usual_delay = usual_delay == Milliseconds{} ? took : usual_delay + (took - usual_delay) * 0.1;
+            at = std::max(at, job->arrival.at +
+                                  std::chrono::duration_cast<Clock::duration>(usual_delay * 1.1));
             if (scenes.IsCut(generator->LastReport().Share())) {
                 ++stats.new_scenes;
             } else {
                 ++stats.made;
-                Show(generator->Result());
+                due.push_back({generator->Result(), true, at});
             }
             // Also after a cut, or this frame would come early and the next one seem late.
-            sleeper.Until(shown_at + pace.Half());
+            at += pace.Half();
         }
-        Show(now.image);
-        Report(false);
+        due.push_back({frames[*last].image, false, at});
+        job.reset();
+    }
+
+    [[nodiscard]] bool IsDone(const Work_& work) const {
+        if (!work.is_running) {
+            return true;
+        }
+        const VkResult result = vk.WaitForFences(device.handle, 1, &work.done, VK_TRUE, 0);
+        if (result != VK_TIMEOUT) {
+            Require(result, "vkWaitForFences");
+        }
+        return result == VK_SUCCESS;
     }
 
     Work_& Begin() {
@@ -681,7 +853,7 @@ private:
         return work;
     }
 
-    void Submit(Work_& work, VkSemaphore wait, VkSemaphore signal) {
+    void Submit(VkQueue queue, Work_& work, VkSemaphore wait, VkSemaphore signal) {
         Require(vk.EndCommandBuffer(work.commands), "vkEndCommandBuffer");
         const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         const VkSubmitInfo info{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -693,8 +865,9 @@ private:
                                 .pCommandBuffers = &work.commands,
                                 .signalSemaphoreCount = signal ? 1u : 0u,
                                 .pSignalSemaphores = &signal};
-        Require(device.Submit(device.own_queue, info, work.done), "vkQueueSubmit");
+        Require(device.Submit(queue, info, work.done), "vkQueueSubmit");
         work.is_running = true;
+        work.is_showing = signal != VkSemaphore{};
     }
 
     void Finish(Work_& work) {
@@ -758,7 +931,7 @@ private:
         }
         Move(work.commands, shown[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-        Submit(work, work.acquired, shown_ready[index]);
+        Submit(device.show_queue, work, work.acquired, shown_ready[index]);
         const VkPresentInfoKHR info{.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
                                     .pNext = nullptr,
                                     .waitSemaphoreCount = 1,
@@ -769,8 +942,8 @@ private:
                                     .pResults = nullptr};
         VkResult result;
         {
-            std::scoped_lock lk{device.Queue(device.own_queue).mutex};
-            result = vk.QueuePresentKHR(device.own_queue, &info);
+            std::scoped_lock lk{device.Queue(device.show_queue).mutex};
+            result = vk.QueuePresentKHR(device.show_queue, &info);
         }
         ++stats.shown;
         if (result != VK_SUCCESS) {
@@ -821,7 +994,7 @@ private:
     std::optional<Generator> generator;
     std::vector<Frame> frames;
     VkCommandPool pool{};
-    std::array<Work_, 6> works{};
+    std::array<Work_, 12> works{};
     std::size_t next_work{};
 
     // Only the worker uses these.
@@ -836,7 +1009,11 @@ private:
     std::uint32_t counted{};
     Clock::time_point counted_since = Clock::now();
     Sleeper sleeper;
-    std::optional<std::uint32_t> last;
+    std::optional<std::uint32_t> last;        ///< The newest frame whose work is done
+    std::optional<std::uint32_t> before_last; ///< Goes back to the program with the next work
+    std::optional<Job> job;
+    std::deque<Due> due;
+    Milliseconds usual_delay{}; ///< From a frame of the game to the made one before it
     bool is_hidden{};
     struct {
         std::uint32_t frames{}, shown{}, made{}, new_scenes{};
@@ -846,6 +1023,7 @@ private:
 
     std::mutex mutex;
     std::condition_variable changed;
+    Alarm alarm; ///< For the worker
     std::deque<std::uint32_t> free;  ///< Frames the program may draw into
     std::deque<Arrival> arrived;     ///< Frames the program has finished
     bool is_stopping{};
@@ -952,8 +1130,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     data->get = get;
     data->set_loader_data = loader ? loader->u.pfnSetDeviceLoaderData : nullptr;
 
-    // Ask for one more queue where the program draws, so that a frame can be made while the
-    // program's own work goes on.
+    // Ask for two more queues where the program draws, so that a frame can be made while the
+    // program's own work goes on, and another shown at its time while that one is made.
     std::uint32_t family_count = 0;
     instance->families(physical, &family_count, nullptr);
     std::vector<VkQueueFamilyProperties> families(family_count);
@@ -971,11 +1149,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
         data->family = queue.queueFamilyIndex;
         data->is_usable = data->set_loader_data != nullptr;
         if (queue.queueCount < family.queueCount) {
+            data->own_index = queue.queueCount;
+            data->own_count = std::min(family.queueCount - queue.queueCount, 2u);
             priorities.assign(queue.pQueuePriorities, queue.pQueuePriorities + queue.queueCount);
-            priorities.push_back(1.0f);
-            data->own_index = queue.queueCount++;
+            priorities.resize(priorities.size() + data->own_count, 1.0f);
+            queue.queueCount += data->own_count;
             queue.pQueuePriorities = priorities.data();
-            data->has_own_queue = true;
         }
         break;
     }
@@ -1001,13 +1180,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice physical,
     if (!data->vk.CreateSwapchainKHR) {
         data->is_usable = false;
     }
-    if (data->has_own_queue) {
-        data->vk.GetDeviceQueue(*device, data->family, data->own_index, &data->own_queue);
-        if (!data->set_loader_data ||
-            data->set_loader_data(*device, data->own_queue) != VK_SUCCESS) {
+    for (std::uint32_t i = 0; i < data->own_count; ++i) {
+        VkQueue& queue = i == 0 ? data->own_queue : data->show_queue;
+        data->vk.GetDeviceQueue(*device, data->family, data->own_index + i, &queue);
+        if (!data->set_loader_data || data->set_loader_data(*device, queue) != VK_SUCCESS) {
             data->is_usable = false;
         }
-        data->Queue(data->own_queue).family = data->family;
+        data->Queue(queue).family = data->family;
+    }
+    if (!data->show_queue) {
+        data->show_queue = data->own_queue;
     }
     std::scoped_lock lk{registry_mutex};
     devices[Key(*device)] = std::move(data);
@@ -1036,8 +1218,8 @@ static void Remember(DeviceData& data, std::uint32_t family, VkQueue queue) {
     if (family == data.family) {
         VkQueue none{};
         data.program_queue.compare_exchange_strong(none, queue);
-        if (!data.has_own_queue && !data.own_queue) {
-            data.own_queue = queue;
+        if (!data.own_queue) {
+            data.own_queue = data.show_queue = queue;
         }
     }
 }
