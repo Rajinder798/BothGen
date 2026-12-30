@@ -2,7 +2,7 @@
 
 Added at the owner's explicit request on 28 December 2026, ahead of the PS5 decision
 rule in the [execution plan](plan.md). PS4 remains the project's own engine work. One PS5 game, Astro Bot, has
-been run up to its first level, which is still too slow to call playable; see [the runs](#checked-so-far).
+been played for up to 41 minutes at a time, at about 30 FPS on average; see [the runs](#checked-so-far).
 
 `tools/play_game.py` reads the game's own metadata:
 
@@ -52,7 +52,7 @@ until you choose Quality, Balanced or Performance. No such card has been tested.
 the darkest and brightest of them. With it four places of the 4K picture are read for each pixel of the window, where one was read before.
 The app uses 50: in two pictures of the game that were made smaller to 1024x576 and 768x432 and enlarged again, that came closer to the
 original than no sharpening in all four cases, by 0.1 to 0.7 dB. That is a small gain, and those pictures were not enlarged the way the
-game does it. What it costs on the laptop, and how it looks in motion, is not tested yet.
+game does it. Quality with sharpening has been played in four sessions; its cost is in the record of the fifteenth run below.
 
 ## Settings
 
