@@ -294,6 +294,16 @@ async function addGame() {
 
 const current = () => state.games.find((game) => game.id === selected);
 
+const UPSCALING = {off: "Off", quality: "Quality", balanced: "Balanced", performance: "Performance"};
+
+function choices(name, items, chosen) {
+  return items.map(([value, text]) => {
+    const label = document.createElement("label");
+    label.append(Object.assign(document.createElement("input"), {type: "radio", name, value, checked: value === chosen}), " " + text);
+    return label;
+  });
+}
+
 function openSettings() {
   const game = current();
   const form = $("settings").querySelector("form");
@@ -302,13 +312,16 @@ function openSettings() {
   $("fps-choice").hidden = !game.high_fps;
   for (const item of form.querySelectorAll("[name=fps]")) item.checked = item.value === String(game.options.fps ?? "");
   $("engine-choice").hidden = game.engine_choices.length < 3;
-  $("engines").replaceChildren(...game.engine_choices.map((choice) => {
-    const label = document.createElement("label");
-    label.append(Object.assign(document.createElement("input"), {type: "radio", name: "engine", value: choice.value,
-                                                                 checked: choice.value === game.options.engine}),
-                 " " + choice.label);
-    return label;
-  }));
+  $("engines").replaceChildren(...choices("engine", game.engine_choices.map(({value, label}) => [value, label]),
+                                          game.options.engine));
+  const sizes = Object.entries(game.picture_sizes);
+  $("upscaling-choice").hidden = !sizes.length;
+  $("upscaling").replaceChildren(...choices("upscaling", sizes.map(([value, size]) => [value, `${UPSCALING[value]}, ${size}`]),
+                                            game.options.upscaling ?? game.usual_upscaling));
+  const offSharpens = () => { form.sharpening.disabled = form.querySelector("[name=upscaling]:checked")?.value === "off"; };
+  form.sharpening.checked = game.options.sharpening;
+  $("upscaling").onchange = offSharpens;
+  offSharpens();
   $("folder").textContent = `Game folder: ${game.folder}`;
   $("settings").returnValue = "";
   $("settings").showModal();
@@ -487,7 +500,8 @@ $("settings").onclose = () => {
   const form = new FormData($("settings").querySelector("form"));
   send("options", {id: selected, options: {fullscreen: form.has("fullscreen"), frame_generation: form.has("extra"),
                                            fps: Number(form.get("fps")) || null,
-                                           engine: form.get("engine") ?? "auto"}});
+                                           engine: form.get("engine") ?? "auto", upscaling: form.get("upscaling"),
+                                           sharpening: $("settings").querySelector("[name=sharpening]").checked}});
 };
 document.querySelector("#empty .add").onclick = addGame;
 $("full-screen").onclick = async () => {

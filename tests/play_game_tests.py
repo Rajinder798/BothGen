@@ -401,6 +401,38 @@ class PlayGameTests(unittest.TestCase):
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
         # The second and the fourth change wait for a test; the engine's switch has a bit for each.
         self.assertEqual(seen, [(True, "10", "1"), (False, None, None), (False, None, None)])
+
+    def test_upscaling_gives_the_engine_only_the_changes_of_that_choice(self):
+        game, seen = {**play_game.inspect_game(self.ps5_game()), "title_id": "PPSA21567", "version": "01.019.000"}, []
+
+        def runner(command, cwd, **output):
+            path = command[command.index("--game-patch") + 1] if "--game-patch" in command else None
+            names = [mod["name"] for mod in json.loads(Path(path).read_text(encoding="utf-8"))["mods"]] if path else []
+            seen.append((names, os.environ.get("KYTY_PRESENT_SHARPEN"), int(os.environ.get("KYTY_GAME_MODS_OFF") or 0)))
+            return SimpleNamespace(returncode=0)
+
+        sizes = play_game.picture_sizes(game)
+        self.assertEqual(tuple(sizes), play_game.UPSCALING)
+        with mock.patch.object(play_game, "graphics_memory_mb", return_value=4096) as card:
+            for choice in (None, *play_game.UPSCALING):
+                _, report = play_game.play_ps5(game, self.engine, self.state, runner=runner, upscaling=choice)
+                names, sharpen, off = seen[-1]
+                made = [name.split()[-1] for name in names if name.startswith("Lowest picture size")]
+                self.assertEqual(made, [] if choice == "off" else [sizes[choice or "balanced"]])
+                self.assertEqual(sharpen, None if choice == "off" else play_game.SHARPEN)
+                self.assertEqual("Game speed follows real time" in names, True)
+                self.assertEqual("Models as detailed as 1280x720 can show" in names, choice != "off")
+                self.assertEqual([name for bit, name in enumerate(names) if off >> bit & 1], ["At most two shadow layers"])
+                self.assertEqual(report["upscaling"]["size"], sizes[choice or "balanced"])
+            play_game.play_ps5(game, self.engine, self.state, runner=runner, sharpening=False)
+            self.assertIsNone(seen[-1][1])
+            card.return_value = 8192  # Nothing is changed for a larger card unless its owner chooses it.
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            self.assertEqual(seen[-1], ([], None, 0))
+            play_game.play_ps5(game, self.engine, self.state, runner=runner, upscaling="quality")
+            self.assertEqual(seen[-1][0][0], "Lowest picture size 1280x720")
+
+    def test_game_changes_are_well_formed(self):
         for path in play_game.PS5_PATCHES.glob("*.json"):
             plan = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(path.stem, f"{plan['id']}-{plan['version']}")
@@ -418,6 +450,25 @@ class PlayGameTests(unittest.TestCase):
         # Only the call's address changes, inside one aligned 8-byte word, so it can be switched while the game runs.
         self.assertEqual((site + 1) // 8, (site + 4) // 8)
         self.assertEqual((body[-1], set(bytes.fromhex(code["off"]))), (0xC3, {0}))
+
+    def test_astro_bot_jumps_to_the_code_for_its_physics_and_back(self):
+        plan = json.loads((play_game.PS5_PATCHES / "PPSA21567-01.019.000.json").read_text(encoding="utf-8"))
+        code, jump = next(mod["memory"] for mod in plan["mods"] if mod["name"].startswith("A lost object"))
+        start, body = int(code["offset"], 16), bytes.fromhex(code["on"])
+
+        def target(at, length, data):
+            return at + length + int.from_bytes(data[length - 4:length], "little", signed=True)
+
+        self.assertEqual(target(0x86D94B, 6, bytes.fromhex(jump["off"])), 0x86DA8B)
+        self.assertEqual(target(int(jump["offset"], 16), 6, bytes.fromhex(jump["on"])), start)
+        self.assertEqual([target(start + 0x0F, 6, body[0x0F:]), target(start + 0x15, 5, body[0x15:]),
+                          target(start + 0x54, 5, body[0x54:])], [0x86D951, 0x86DA8B, 0x86D951])
+        clock = next(mod["memory"][0] for mod in plan["mods"] if mod["name"].startswith("Code for"))
+        self.assertLessEqual(int(clock["offset"], 16) + len(clock["on"]) // 2, start)
+        code, jump = next(mod["memory"] for mod in plan["mods"] if mod["name"].startswith("Physics keeps"))
+        body, start = bytes.fromhex(code["on"]), int(code["offset"], 16)
+        self.assertEqual(target(int(jump["offset"], 16), 5, bytes.fromhex(jump["on"])), start)
+        self.assertEqual(target(start + 0x0D, 5, body[0x0D:]), 0x10C2F3A)
 
     def test_frame_generation_reaches_both_engines_and_nothing_else(self):
         layer = self.root / "framegen"

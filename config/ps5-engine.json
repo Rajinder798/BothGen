@@ -36,6 +36,12 @@
       "path": "research/ps5/show-frames-when-ready.patch",
       "sha256": "3fb3c79fee2535dbb1d343342bacb2e84b20419d212ac84b221e5c2c3c8ff1e7",
       "expected_tree": "66daeb0a8808f840bec275576fdd437cf93ab520"
+    },
+    {
+      "purpose": "Sharpen the finished picture, for games that make a small one and enlarge it",
+      "path": "research/ps5/sharpen-picture.patch",
+      "sha256": "bef371518eb0072e6a38281c440c6af4a5dedf71c819ecd17a2ca736d49a704c",
+      "expected_tree": "b3d0227bfd72dfb98d4953ce437eb8c89982fba5"
     }
   ],
   "cmake_options": {

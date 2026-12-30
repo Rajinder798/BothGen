@@ -47,6 +47,11 @@
     <label class="row"><span>Full screen</span><input type="checkbox" name="fullscreen"></label>
     <label class="row"><span>Frame generation</span><input type="checkbox" name="extra" aria-describedby="extra-note"></label>
     <p id="extra-note">Shows an extra picture between every two of the game, so it looks smoother. Use it at 60 FPS on a screen of 120 Hz or more. The sign at the top left of the game counts all pictures; the one at the top right counts only the game's own.</p>
+    <fieldset id="upscaling-choice" aria-describedby="upscaling-note"><legend>Upscaling</legend>
+      <div id="upscaling"></div>
+      <p id="upscaling-note">The game makes a smaller picture and enlarges it, which is faster but softer. It works together with frame generation.</p>
+      <label class="row"><span>Sharpening</span><input type="checkbox" name="sharpening"></label>
+    </fieldset>
     <fieldset id="fps-choice"><legend>Frame rate</legend>
       <label><input type="radio" name="fps" value=""> Automatic</label>
       <label><input type="radio" name="fps" value="60"> 60 FPS</label>

@@ -29,7 +29,30 @@ functions compiled from that path. Each title has `build/play/<TITLE_ID>/` with
 its saves, shader cache, `ps5-log.txt` with the engine's errors, `ps5-frames.csv` with each frame's time,
 `ps5-video-memory.txt` and `last-run.json`.
 
-[Frame generation](frame-generation.md) is meant to work here too, and is not tested with this engine.
+[Frame generation](frame-generation.md) works here too.
+
+## Upscaling and sharpening
+
+In the app: **Settings**, **Upscaling**. It is there for a game whose file in `config/ps5-patches` has `picture_sizes`, so far
+Astro Bot 01.019.000. From a terminal: `--upscaling off|quality|balanced|performance` and `--no-sharpening`.
+
+| Choice | Astro Bot makes its picture at | Pixels |
+| --- | --- | --- |
+| Off | 1920x1080, its own lowest size | 100% |
+| Quality | 1280x720 | 44% |
+| Balanced | 1024x576; used on cards below 7 GB until you choose | 28% |
+| Performance | 768x432; not played yet | 16% |
+
+The enlarging is done by the game itself, which uses earlier frames for it. This is not DLSS or FSR. With Off, the changes for simpler
+models, small shadows and small effects are left out as well; the game's right speed stays. On cards of 7 GB or more nothing is changed
+until you choose Quality, Balanced or Performance. No such card has been tested.
+
+**Sharpening** is done when the finished picture is drawn in the window (`research/ps5/sharpen-picture.patch`, `KYTY_PRESENT_SHARPEN`,
+0 to 100, can change while the game runs). It moves each pixel away from its four neighbours, less at strong edges, and not far beyond
+the darkest and brightest of them. With it four places of the 4K picture are read for each pixel of the window, where one was read before.
+The app uses 50: in two pictures of the game that were made smaller to 1024x576 and 768x432 and enlarged again, that came closer to the
+original than no sharpening in all four cases, by 0.1 to 0.7 dB. That is a small gain, and those pictures were not enlarged the way the
+game does it. What it costs on the laptop, and how it looks in motion, is not tested yet.
 
 ## Settings
 
@@ -193,6 +216,62 @@ screen ran at 58 FPS with extra frames that took 12 to 14 ms each, which the old
 run before (29.4), where it was played first: now it came after five minutes of Sky Garden, and the graphics card ran at 1,270 MHz and 86 degrees.
 Eight stops of more than half a second, all while levels changed or loaded. So heat decides the frame rate now. The game does not ask
 for the console's Power Saver mode, so the engine's `KYTY_POWER_SAVER` cannot help it. The owner accepts the softer picture of 1024x576.
+
+Fourteenth run, the same day, 488 seconds, the first with the choice of upscaling: Quality (1280x720) with sharpening. The level
+`armadillo_challenge_1` ran at 31 to 50 FPS. **The game crashed** 14 seconds after a new level (`spring_punch_sky_aztec`) had started, which ran at
+about 10 FPS while its shaders were built. It was an error in the game's physics: the speed of a small loose object had grown to 10^19 and its
+place was no longer a number. The game then reads from a null pointer (0x880472). The numbers from the crash report make the game's own
+code stop at the same address outside the engine; with `research/ps5/astro-bot-lost-object.s` it goes on, and objects with ordinary numbers move
+as before. Not tested in the game yet. Why the speed grew is not known. Longer steps of the game's clock at a low frame rate may have a part
+in it: a console always uses 1/60 of a second.
+
+Fifteenth run, the same day, 2,479 seconds, the longest so far: Quality (1280x720) with sharpening and frame generation, closed normally,
+with the change for lost objects in place. The level of the crash was not played, so that change is still not proven in the game. Pauses are left out:
+
+| Part | Seconds | FPS | Speed of the game | Slowest 1% |
+| --- | --- | --- | --- | --- |
+| `booster_construction` | 1,204 | 26.3 | 93% | 75 ms |
+| World map | 93 | 39.3 | 100% | 32 ms |
+| `spin_drill_natural_cave` | 412 | 27.2 | 95% | 62 ms |
+
+The cave ran at 28.8 FPS and 97% in the thirteenth run at 1024x576, so 1280x720 cost about 6% there. The two runs did not follow the same path. The
+graphics card was at 87 to 88 °C and ran at 1,237 MHz for four fifths of the run.
+
+Sixteenth run, the same day, 316 seconds, the same settings. **The game crashed again** in the level `spring_punch_sky_aztec`, 60 seconds after
+it had started. It ran at about 20 FPS; in the last 12 seconds the frames took 50, 150, 400 and at last 1,500 ms. The crash was in another part of
+the physics (0xB5F8C3, a thread of the physics engine). So the lost object of the fourteenth run was a result and not the cause: the whole
+physics goes out of control in this level. A console always gives it steps of 1/60 of a second, and `astro-bot-clock.s` gives it up to 1/24.
+`research/ps5/astro-bot-physics-step.s` limits the step to 1/60 again, for the physics alone. That should keep it stable, as in the runs before the
+clock was changed. The price: below 60 FPS loose objects fall and roll slower than the rest of the game moves.
+
+The seventeenth run (1,235 seconds, 30 December) played that level for 922 seconds, from its start to the world map, without a crash. The two runs
+before stopped in it after 14 and 60 seconds. One run is not proof, but the fix holds so far. The speed in the level:
+
+| Part of the level (seconds of the run) | Average FPS | Graphics card busy | What limits it |
+|---|---|---|---|
+| 199 to 490 | 24.4 | 82 to 98% | processor and graphics card, up to 6,000 draws in a frame |
+| 490 to 690 | 15.1 | about 47% | the game's own code; the engine waits for it more than half of the time |
+| 690 to 1055 | 33.0 | 92 to 98% | graphics card at about 1,440 MHz |
+
+In the slow part the game's clock reaches its longest step (1/24), so the game runs at about 63% of its speed and loose objects at about 25%.
+Whether the shorter physics steps have a part in the slowness there is not known: no earlier run came this far.
+Three 3840x2160 images did not fit in video memory in this run and were kept in the computer's memory, which is much slower.
+
+### Video memory: what is left to save
+
+From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
+[alielmorsy's port of Ghost of Yōtei](https://github.com/alielmorsy/yotei-port) (GPL-2.0, commit `17e815fd`). Nothing here is changed or tested yet.
+
+- In the levels the engine used 2,920 to 3,220 MB; its plan allows 2,947.
+- 470 to 800 MB of that were images not used for more than 600 frames, most of them 3840x2160 targets written by the graphics card. `KYTY_VRAM_GC_FIX`
+  should move such images out, and they stayed. It takes only images that own all of their bytes, and some of these lie over each other's memory,
+  so that is the likely reason; the engine's own counters for it were not logged. It never takes depth images, about 110 MB here.
+- The pool that keeps freed images for the next of their kind was empty in every report of the levels, because it keeps nothing while memory is short.
+  The engine freed 35,120 images (19.9 GB) in that run, and 158,578 (72.9 GB) in the fifteenth run of 2,479 seconds.
+- The author of the port measured on Windows that one operation on video memory takes about 15.7 ms while the card is busy. The port therefore keeps
+  blocks of 64 MB, reuses large images, and prepares memory before the game draws (`db8c1fc6`, `7c8099c2`, `2de33fd7`).
+
+The order that makes sense: first move the old images out with only the bytes they still own, then let the pool keep images again.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

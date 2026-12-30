@@ -3,12 +3,85 @@
   "id": "PPSA21567",
   "version": "01.019.000",
   "process": "eboot.bin",
+  "picture_sizes": {
+    "off": "1920x1080",
+    "quality": "1280x720",
+    "balanced": "1024x576",
+    "performance": "768x432"
+  },
   "settings": {
     "KYTY_PRESENT_READY_FLIPS": "1"
   },
   "mods": [
     {
+      "name": "Lowest picture size 1280x720",
+      "upscaling": [
+        "quality"
+      ],
+      "note": "The game lowers its picture to 1920x1080 at most when the graphics card is slow. This makes that lowest step 1280x720.",
+      "memory": [
+        {
+          "offset": "84849C0",
+          "off": "3804000058050000580500005007000070080000800700008009000080090000000D0000000F0000",
+          "on": "D002000058050000580500005007000070080000000500008009000080090000000D0000000F0000"
+        },
+        {
+          "offset": "8714550",
+          "off": "800700008009000080090000000D0000000F00003804000058050000580500005007000070080000",
+          "on": "000500008009000080090000000D0000000F0000D002000058050000580500005007000070080000"
+        },
+        {
+          "offset": "8714578",
+          "off": "0000F04400001845000018450000504500007045",
+          "on": "0000A04400001845000018450000504500007045"
+        },
+        {
+          "offset": "8714FE8",
+          "off": "800780098009000D000F38045805580550077008",
+          "on": "000580098009000D000FD0025805580550077008"
+        },
+        {
+          "offset": "87EDB8C",
+          "off": "4400000056000000560000007500000087000000780000009800000098000000D0000000F0000000",
+          "on": "2D00000056000000560000007500000087000000500000009800000098000000D0000000F0000000"
+        },
+        {
+          "offset": "87EDE08",
+          "off": "0000F04400001845000018450000504500007045",
+          "on": "0000A04400001845000018450000504500007045"
+        },
+        {
+          "offset": "87F1E80",
+          "off": "800700008009000080090000000D0000000F00003804000058050000580500005007000070080000",
+          "on": "000500008009000080090000000D0000000F0000D002000058050000580500005007000070080000"
+        },
+        {
+          "offset": "87F1EA8",
+          "off": "0000F04400001845000018450000504500007045",
+          "on": "0000A04400001845000018450000504500007045"
+        },
+        {
+          "offset": "739F2ED",
+          "off": "C70780070000C70638040000",
+          "on": "C70700050000C706D0020000"
+        },
+        {
+          "offset": "740668D",
+          "off": "C70780070000C70638040000",
+          "on": "C70700050000C706D0020000"
+        },
+        {
+          "offset": "7406728",
+          "off": "C70780070000C70638040000",
+          "on": "C70700050000C706D0020000"
+        }
+      ]
+    },
+    {
       "name": "Lowest picture size 1024x576",
+      "upscaling": [
+        "balanced"
+      ],
       "note": "The game lowers its picture to 1920x1080 at most when the graphics card is slow. This makes that lowest step 1024x576.",
       "memory": [
         {
@@ -69,6 +142,70 @@
       ]
     },
     {
+      "name": "Lowest picture size 768x432",
+      "upscaling": [
+        "performance"
+      ],
+      "note": "The game lowers its picture to 1920x1080 at most when the graphics card is slow. This makes that lowest step 768x432.",
+      "memory": [
+        {
+          "offset": "84849C0",
+          "off": "3804000058050000580500005007000070080000800700008009000080090000000D0000000F0000",
+          "on": "B001000058050000580500005007000070080000000300008009000080090000000D0000000F0000"
+        },
+        {
+          "offset": "8714550",
+          "off": "800700008009000080090000000D0000000F00003804000058050000580500005007000070080000",
+          "on": "000300008009000080090000000D0000000F0000B001000058050000580500005007000070080000"
+        },
+        {
+          "offset": "8714578",
+          "off": "0000F04400001845000018450000504500007045",
+          "on": "0000404400001845000018450000504500007045"
+        },
+        {
+          "offset": "8714FE8",
+          "off": "800780098009000D000F38045805580550077008",
+          "on": "000380098009000D000FB0015805580550077008"
+        },
+        {
+          "offset": "87EDB8C",
+          "off": "4400000056000000560000007500000087000000780000009800000098000000D0000000F0000000",
+          "on": "1B00000056000000560000007500000087000000300000009800000098000000D0000000F0000000"
+        },
+        {
+          "offset": "87EDE08",
+          "off": "0000F04400001845000018450000504500007045",
+          "on": "0000404400001845000018450000504500007045"
+        },
+        {
+          "offset": "87F1E80",
+          "off": "800700008009000080090000000D0000000F00003804000058050000580500005007000070080000",
+          "on": "000300008009000080090000000D0000000F0000B001000058050000580500005007000070080000"
+        },
+        {
+          "offset": "87F1EA8",
+          "off": "0000F04400001845000018450000504500007045",
+          "on": "0000404400001845000018450000504500007045"
+        },
+        {
+          "offset": "739F2ED",
+          "off": "C70780070000C70638040000",
+          "on": "C70700030000C706B0010000"
+        },
+        {
+          "offset": "740668D",
+          "off": "C70780070000C70638040000",
+          "on": "C70700030000C706B0010000"
+        },
+        {
+          "offset": "7406728",
+          "off": "C70780070000C70638040000",
+          "on": "C70700030000C706B0010000"
+        }
+      ]
+    },
+    {
       "name": "Larger command buffers",
       "note": "What the engine does itself for 01.018.000: twice the room for the draw threads, or a slow PC can stop with 'too many objects'.",
       "memory": [
@@ -81,6 +218,11 @@
     },
     {
       "name": "No shadows from very small things",
+      "upscaling": [
+        "quality",
+        "balanced",
+        "performance"
+      ],
       "note": "The game can leave out a shadow narrower than so many pixels of the shadow map (ShadowRatioCullingPixelCount). The level's value is replaced by 16 of the map's 2048.",
       "memory": [
         {
@@ -109,6 +251,11 @@
     },
     {
       "name": "Models as detailed as 1280x720 can show",
+      "upscaling": [
+        "quality",
+        "balanced",
+        "performance"
+      ],
       "note": "The game picks a simpler model when a thing is small on the screen. Leaving out one doubling halves the size it works with, so the simpler ones come at half the distance.",
       "memory": [
         {
@@ -120,12 +267,49 @@
     },
     {
       "name": "Small effects fade out sooner",
+      "upscaling": [
+        "quality",
+        "balanced",
+        "performance"
+      ],
       "note": "The game fades out effects that are very small on the screen. Leaving out one doubling halves the size it works with, so that begins at half the distance.",
       "memory": [
         {
           "offset": "74A873C",
           "off": "C5F258C9",
           "on": "0F1F4000"
+        }
+      ]
+    },
+    {
+      "name": "A lost object no longer stops the game",
+      "note": "When the place of a small loose object is no longer a number, the game reads from a null pointer in its physics and stops. This puts the object back where it was and stops it. research/ps5/astro-bot-lost-object.s is the source.",
+      "memory": [
+        {
+          "offset": "74BE100",
+          "off": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "on": "C5F82E3DF4D2E8007A10770E4D85FF0F843CF83AF9E971F93AF9C5F8108330050000C5F85CC8C5F0C2C907C5F854C1C5F057C9C5F81185F0FCFFFFC5F8118D00FDFFFFC683CA05000000C7834806000000000000E9F8F73AF9"
+        },
+        {
+          "offset": "86D94B",
+          "off": "0F823A010000",
+          "on": "0F82AF07C506"
+        }
+      ]
+    },
+    {
+      "name": "Physics keeps the step of a console",
+      "note": "The physics was made for steps of 1/60 of a second. The longer steps of the game's clock are the likely cause of two crashes in one level. Loose objects move slower than the rest below 60 FPS. research/ps5/astro-bot-physics-step.s is the source.",
+      "memory": [
+        {
+          "offset": "74BE180",
+          "off": "00000000000000000000000000000000000000000000",
+          "on": "C5FA104308C5FA5D0505000000E9A84DC0F98988883C"
+        },
+        {
+          "offset": "10C2F35",
+          "off": "C5FA104308",
+          "on": "E946B23F06"
         }
       ]
     },

@@ -31,7 +31,7 @@ is Astro Bot at a steady 30 FPS.
 - **Settings that fit small graphics cards.** The PS5 engine first stopped in Astro Bot's opening because 4 GB
   of video memory was full. With this project's patch and settings it has since run for more than 20 minutes.
 - **Frame generation**, this project's own code. It shows a made frame between every two of the game. It is tested
-  with the PS4 game only. [How it works](docs/frame-generation.md)
+  with both games. [How it works](docs/frame-generation.md)
 - **Copies of your saves** before a session, a list of sessions with frame rate and freezes, and keys you can change.
 - **Engine updates** from the app when it runs from the project folder.
 
@@ -75,10 +75,9 @@ programs. They are separate from the engines above; see [development](docs/devel
 ## What comes next
 
 1. A steady 30 FPS in Astro Bot. The graphics card and its heat are the limit now.
-2. Frame generation with PS5 games.
-3. Upscaling.
-4. More games, and tests on other people's PCs.
-5. The licence audit, and then a setup that can be shared.
+2. Upscaling: Astro Bot has a choice of three sizes and sharpening, which are being tested. Then the PS4 engine.
+3. More games, and tests on other people's PCs.
+4. The licence audit, and then a setup that can be shared.
 
 There are no dates, and some games may never run well on a 4 GB card.
 

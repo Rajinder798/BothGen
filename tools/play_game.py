@@ -89,6 +89,9 @@ PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_T
                   "KYTY_VRAM_GC_FIX": "1"}
 # Changes to one version of a game in memory, for the same cards. The game's files stay as they are.
 PS5_PATCHES = ROOT / "config/ps5-patches"
+PS5_CHANGES = "ps5-game-changes.json"  # The changes for the chosen upscaling, as the engine gets them
+UPSCALING = ("off", "quality", "balanced", "performance")
+SHARPEN = "50"  # Percent. In pictures of Astro Bot made smaller and enlarged again, the closest to the original.
 PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
 # For development: ways to set the engine that take turns while the game runs, to find the fastest.
 PS5_SPEED_TEST, PS5_LIVE = "ps5-speed-test.json", "ps5-live.txt"
@@ -1010,14 +1013,36 @@ def ps5_settings(engine, title_id, work):
     return {**inherited, **settings}
 
 
-def game_changes(path):
-    """The game's own engine settings, and which changes start switched off: a bit for each, the first is 1."""
-    plan = json.loads(path.read_text(encoding="utf-8"))
-    off = sum(1 << number for number, mod in enumerate(plan["mods"]) if mod.get("start") == "off")
-    return {**plan.get("settings", {}), "KYTY_GAME_MODS_OFF": str(off)}
+def game_plan(game):
+    """This project's changes to this version of a game, or None."""
+    path = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if game["platform"] == "PS5" and path.is_file() else None
 
 
-def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.run, extra_frames=False):
+def picture_sizes(game):
+    """The size a game makes its picture at with each choice of upscaling, or nothing if it has no choice."""
+    return (game_plan(game) or {}).get("picture_sizes", {})
+
+
+def default_upscaling():
+    return "balanced" if small_card() else "off"
+
+
+def game_changes(game, work, upscaling, sharpening):
+    """Writes the changes that belong to this choice of upscaling. Gives that file and the settings to go with it."""
+    plan = game_plan(game)
+    if plan is None or not (small_card() or upscaling != "off"):
+        return None, {}
+    mods = [mod for mod in plan["mods"] if upscaling in mod.get("upscaling", UPSCALING)]
+    write_json(work / PS5_CHANGES, {**plan, "mods": mods})
+    # A bit for each change that starts switched off, the first is 1.
+    off = sum(1 << number for number, mod in enumerate(mods) if mod.get("start") == "off")
+    sharpen = {"KYTY_PRESENT_SHARPEN": SHARPEN} if sharpening and upscaling != "off" else {}
+    return work / PS5_CHANGES, {**plan.get("settings", {}), **sharpen, "KYTY_GAME_MODS_OFF": str(off)}
+
+
+def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.run, extra_frames=False,
+             upscaling=None, sharpening=True):
     """One persistent folder per title: KytyPS5 keeps saves and shaders in its working folder."""
     work = state / game["title_id"]
     work.mkdir(parents=True, exist_ok=True)
@@ -1030,10 +1055,10 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
         command.append("--fullscreen")
     if fps:
         command += ["--vblank-frequency", str(fps)]
-    patches, changes = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json", {}
-    if patches.is_file() and small_card():
+    sizes, upscaling = picture_sizes(game), upscaling or default_upscaling()
+    patches, changes = game_changes(game, work, upscaling if sizes else "off", sharpening)
+    if patches:
         command += ["--game-patch", str(patches)]
-        changes = game_changes(patches)
     command += ["--game", game["folder"]]
     started, began = datetime.now(timezone.utc).isoformat(), time.monotonic()
     for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):
@@ -1046,6 +1071,8 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
                   build=ps5_build(), memory_before=free,
                   settings={k: v for k, v in {**settings, **live}.items() if v is not None},
                   frame_generation=summarize_frame_generation(work, extra_frames),
+                  upscaling=dict(choice=upscaling, size=sizes[upscaling], sharpening="KYTY_PRESENT_SHARPEN" in changes)
+                  if sizes else None,
                   seconds=round(time.monotonic() - began, 1), exit_code=code & 0xFFFFFFFF,
                   crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG), cpu=summarize_cpu(work / CPU_LOG),
                   power=power(), speed_test=summarize_speed_test(work, log),
@@ -1075,6 +1102,9 @@ def main(argv=None, state=STATE):
     parser.add_argument("--fps", type=int, choices=(60, 120), help="God of War III: default 120 on shadps4-eltutz, 60 with --own; PS5: default 60")
     parser.add_argument("--frame-generation", action="store_true",
                         help="show an extra frame between every two; needs twice the game's frame rate from the display")
+    parser.add_argument("--upscaling", choices=UPSCALING,
+                        help="PS5 games that have it: make the picture smaller and enlarge it, which is faster")
+    parser.add_argument("--no-sharpening", action="store_true", help="leave an enlarged picture as soft as it is")
     parser.add_argument("--reset-config", action="store_true", help="restore default settings; saves are kept")
     parser.add_argument("--check", action="store_true", help="check the game and engine without starting them")
     args = parser.parse_args(argv)
@@ -1092,7 +1122,8 @@ def main(argv=None, state=STATE):
         print("Starting. The first run compiles shaders, so expect stutter. Close the game window to stop.", flush=True)
         if game["platform"] == "PS5":
             path, report = play_ps5(game, engine, state, args.fullscreen, args.fps,
-                                    extra_frames=args.frame_generation)
+                                    extra_frames=args.frame_generation, upscaling=args.upscaling,
+                                    sharpening=not args.no_sharpening)
         else:
             path, report = play(game, engine, state, args.fullscreen, args.reset_config, args.fps,
                                 extra_frames=args.frame_generation)

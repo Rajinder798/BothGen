@@ -37,7 +37,8 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.css": ("app.css"
          "/icon.svg": ("icon.svg", "image/svg+xml")}
 ART = {"icon": ("icon0.png",), "back": ("pic1.png", "pic0.png")}
 ENGINE_CHOICES = ("auto", "own", "fork")
-DEFAULT_OPTIONS = dict(engine="auto", fps=None, fullscreen=False, frame_generation=False)
+DEFAULT_OPTIONS = dict(engine="auto", fps=None, fullscreen=False, frame_generation=False, upscaling=None,
+                       sharpening=True)
 IDLE_SECONDS = 180
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BUTTONS = dict(axis_left_y_minus="Left stick up", axis_left_y_plus="Left stick down", axis_left_x_minus="Left stick left",
@@ -323,7 +324,9 @@ class App:
         return dict(engine=value.get("engine") if value.get("engine") in ENGINE_CHOICES else "auto",
                     fps=value.get("fps") if value.get("fps") in (60, 120) else None,
                     fullscreen=value.get("fullscreen") is True,
-                    frame_generation=value.get("frame_generation") is True)
+                    frame_generation=value.get("frame_generation") is True,
+                    upscaling=value.get("upscaling") if value.get("upscaling") in play_game.UPSCALING else None,
+                    sharpening=value.get("sharpening") is not False)
 
     def describe(self, game):
         work, options = self.state / game["title_id"], self.options(game["title_id"])
@@ -347,6 +350,7 @@ class App:
         return dict(id=game["title_id"], title=game["title"], platform=game["platform"], version=game["version"],
                     folder=game["folder"], art=art, engine=engine, problem=problem, options=options,
                     engine_choices=choices, high_fps=game["title_id"] in play_game.GOW3_TITLES,
+                    picture_sizes=play_game.picture_sizes(game), usual_upscaling=play_game.default_upscaling(),
                     minutes=play_minutes(work / "user/play_time.txt", game["title_id"]), last=last,
                     sessions=[{**item, "engine": engine_name(item.get("engine") or "")}
                               for item in play_game.sessions(work)[-50:]],
@@ -398,7 +402,8 @@ class App:
             play_game.remember(self.state, game["folder"])
             if game["platform"] == "PS5":
                 _, report = play_game.play_ps5(game, engine, self.state, options["fullscreen"], options["fps"], runner,
-                                               extra_frames=options["frame_generation"])
+                                               extra_frames=options["frame_generation"],
+                                               upscaling=options["upscaling"], sharpening=options["sharpening"])
             else:
                 fps = options["fps"] if game["title_id"] in play_game.GOW3_TITLES else None
                 _, report = play_game.play(game, engine, self.state, options["fullscreen"], fps=fps, runner=runner,

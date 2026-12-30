@@ -140,9 +140,14 @@ class GameAppTests(unittest.TestCase):
         self.request("POST", "/api/options", {"id": "CUSA01715", "options": {"engine": "own", "fps": 60, "fullscreen": True,
                                                                               "frame_generation": True}})
         game = self.state_now()["games"][0]
-        self.assertEqual(game["options"], dict(engine="own", fps=60, fullscreen=True, frame_generation=True))
+        self.assertEqual(game["options"], dict(engine="own", fps=60, fullscreen=True, frame_generation=True,
+                                               upscaling=None, sharpening=True))
+        self.assertEqual(game["picture_sizes"], {})  # A PS4 game has no choice of upscaling yet.
+        self.request("POST", "/api/options", {"id": "CUSA01715", "options": {"upscaling": "quality", "sharpening": False}})
+        options = self.app.options("CUSA01715")
+        self.assertEqual((options["upscaling"], options["sharpening"]), ("quality", False))
         self.assertEqual(game["engine"], "This project's engine")
-        self.request("POST", "/api/options", {"id": "CUSA01715", "options": {"engine": "calc.exe", "fps": 999, "fullscreen": 1,
+        self.request("POST", "/api/options", {"id": "CUSA01715", "options": {"engine": "calc.exe", "fps": 999, "fullscreen": 1, "upscaling": "8K",
                                                                               "frame_generation": "yes"}})
         self.assertEqual(self.app.options("CUSA01715"), game_app.DEFAULT_OPTIONS)
 
