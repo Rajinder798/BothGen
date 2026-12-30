@@ -257,10 +257,31 @@ In the slow part the game's clock reaches its longest step (1/24), so the game r
 Whether the shorter physics steps have a part in the slowness there is not known: no earlier run came this far.
 Three 3840x2160 images did not fit in video memory in this run and were kept in the computer's memory, which is much slower.
 
+The eighteenth run (2,053 seconds, the same engine) averaged 33.2 FPS with 13 freezes. It played the level again for 352 seconds. The slow part came
+200 seconds after its start and lasted about 110 seconds; in the seventeenth run it came after about 285 seconds. So it belongs to a place in the level.
+
+The nineteenth run (794 seconds) was the first with `free-old-pictures.patch`. It closed normally. The slow part of the level was not reached.
+
+| | Before (seventeenth run) | With the patch |
+|---|---|---|
+| Old images left on the card in the levels | 440 to 750 MB | 215 to 340 MB |
+| Images put in the computer's memory because the card was full | 3 | 0 |
+| Freezes of 0.2 seconds or more, loading included | 13 in 1,235 seconds | 4 in 794 seconds |
+| First 240 seconds of the Aztec level | 23 to 24 FPS at about 1,630 MHz | 23.2 FPS at about 1,250 MHz |
+
+The patch freed 59 images that had lost a part of their bytes (2,209 MB in all) and moved 1,225 MB; none failed. The graphics card was much slower from heat in this
+run, so the frame rates cannot be compared directly. What is left are depth images (about 140 MB) and images that still own most of their bytes.
+Of the runs before, the eighteenth had fewer freezes than the seventeenth too, so one run does not prove the difference in freezes.
+
+The twentieth and twenty-first runs (298 and 321 seconds) had the patch too and played the start of Sky Garden, with the graphics card at 86 to 88 °C. No
+crash, and no image went to the computer's memory. The level starts at about 17 FPS with nearly 5,000 draws in a frame, and reaches 20 to 29 further on.
+A video of the last run shows no black or flashing pictures. Another player of the fork reports slow motion there after breaking a box or hitting an enemy, on
+an RTX 3080 and a Core i7-12700K. In the video the frame rate follows the view and not such events, so that was not seen on this laptop.
+
 ### Video memory: what is left to save
 
 From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
-[alielmorsy's port of Ghost of Yōtei](https://github.com/alielmorsy/yotei-port) (GPL-2.0, commit `17e815fd`). Nothing here is changed or tested yet.
+[alielmorsy's port of Ghost of Yōtei](https://github.com/alielmorsy/yotei-port) (GPL-2.0, commit `17e815fd`).
 
 - In the levels the engine used 2,920 to 3,220 MB; its plan allows 2,947.
 - 470 to 800 MB of that were images not used for more than 600 frames, most of them 3840x2160 targets written by the graphics card. `KYTY_VRAM_GC_FIX`
@@ -271,7 +292,19 @@ From the engine's memory reports of the thirteenth run (1,044 seconds) and from 
 - The author of the port measured on Windows that one operation on video memory takes about 15.7 ms while the card is busy. The port therefore keeps
   blocks of 64 MB, reuses large images, and prepares memory before the game draws (`db8c1fc6`, `7c8099c2`, `2de33fd7`).
 
-The order that makes sense: first move the old images out with only the bytes they still own, then let the pool keep images again.
+In the seventeenth run the old images were still 440 to 750 MB, and three 3840x2160 images went to the computer's memory because the card was full.
+
+`research/ps5/free-old-pictures.patch` (`KYTY_VRAM_GC_PARTIAL`, on for small cards) frees such an image once it is unused for 600 frames. The bytes it
+still owns first move to the buffer cache, with the same code the engine uses when a newer image takes an old one's place. At most one image goes
+every four frames. Depth images stay. The video memory file now says for each large old image why it is kept, and how many were freed.
+Tested on a software graphics card: after an image is freed and used again, every pixel of it and of the newer image is right. It has been
+played once, see the nineteenth run. After this the pool can be allowed to keep images again.
+
+### Finding out what the game's own code does
+
+With a file named `record-code.txt` in the game's folder in `build/play`, `tools/code_samples.py` looks about forty times a second at the place in the
+code where each of the five busiest threads is, and writes the most frequent places to `ps5-code-samples.txt`. It keeps addresses only, no code or data
+of the game. This is for the part of the Aztec level that runs at 15 FPS while the graphics card is half idle.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

@@ -1,13 +1,12 @@
 # What to test next
 
-Written on 30 December 2026. The app has two new settings, **Upscaling** and **Sharpening**, and the engine
-on the laptop is updated for them.
+Written on 30 December 2026. The engine has a new patch for old images in video memory, so press **Update** in the app once before the test.
 
-## A. The level that crashed
+## A. The Aztec level again
 
-Done once: on 30 December the level with the Aztec buildings in the sky ran for 15 minutes to its end. Play it once more
-to be sure. Look at how loose things move, such as coins, balls and crates, and note what is on the screen about five
-minutes into the level, where the game fell to 15 FPS.
+Play the level with the Aztec buildings in the sky from its start, with the same settings, for at least 10 minutes. Look for wrong or
+flickering pictures, above all after a cutscene and when a new area begins. Note what is on the screen about five minutes into the level,
+where the game fell to 15 FPS, and whether loose things such as coins, balls and crates fall too slowly.
 
 ## B. Astro Bot, two short sessions in the same level
 

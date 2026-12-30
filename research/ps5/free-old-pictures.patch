@@ -1,0 +1,437 @@
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+index e20a0aab..c9fef5ce 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -6259,6 +6259,15 @@ bool BufferCache::IsRegionRegistered(uint64_t vaddr, uint64_t size) {
+ 	return address + m_slot_buffers[id].Size() > vaddr;
+ }
+ 
++bool BufferCache::IsRegionInOneBuffer(uint64_t vaddr, uint64_t size) {
++	const auto next = m_buffers.upper_bound(vaddr);
++	if (next == m_buffers.begin()) {
++		return false;
++	}
++	const auto& [address, id] = *std::prev(next);
++	return m_slot_buffers[id].IsInBounds(vaddr, size);
++}
++
+ bool BufferCache::IsRegionGpuModified(uint64_t vaddr, uint64_t size) {
+ 	return m_memory_tracker.IsRegionGpuModified(vaddr, size);
+ }
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.h b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+index e3dd3cdf..50ddc4dc 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.h
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+@@ -452,6 +452,8 @@ public:
+ 	}
+ 	// Cache-index and exact dirty-range queries require GPU-thread serialization.
+ 	[[nodiscard]] bool IsRegionRegistered(uint64_t vaddr, uint64_t size);
++	// Whether one cached buffer holds the whole range already.
++	[[nodiscard]] bool IsRegionInOneBuffer(uint64_t vaddr, uint64_t size);
+ 	// GPU-written bytes whose guest copy is not current: the exact GPU-dirty ranges, and the
+ 	// bytes an early release left to their publication (KYTY_FALSE_SHARING_WRITES).
+ 	[[nodiscard]] bool HasGpuDirtyBytes(uint64_t vaddr, uint64_t size);
+diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.cpp b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
+index 1ee95be2..584e8c59 100644
+--- a/src/graphics/host_gpu/renderer/cache/textureCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/textureCache.cpp
+@@ -11431,6 +11431,134 @@ uint64_t TextureCache::CollectGpuWrittenImages(uint64_t frame, uint64_t min_age,
+ 	return planned;
+ }
+ 
++// KYTY_VRAM_GC_PARTIAL=1 (live, default off; needs KYTY_VRAM_GC_FIX and KYTY_ALIAS_BYTES): the
++// GPU-written colour images KYTY_VRAM_GC_FIX refuses because other writers took a part of their bytes
++// (a transient target of an earlier level or resolution, overlapped by the targets of the current
++// one). The bytes such an image still owns move into the buffer cache, as when an overlap or a layout
++// switch frees it (MaterializeOwnedBytes), and the image is freed; a later use rebuilds it from there.
++// The buffer collector downloads that buffer later like any other GPU-written one. Only an image of at
++// least 4 MiB, unused for KYTY_VRAM_GC_PARTIAL_FRAMES frames (default 600), when the bytes fit in
++// a buffer that exists already or a new one takes at most three quarters of the image's size. One image every
++// fourth frame, so the copies do not add up in one frame.
++static Live::Switch g_vram_gc_partial("KYTY_VRAM_GC_PARTIAL", Live::ParseDefaultOff);
++
++static uint64_t VramGcPartialFrames() {
++	static const uint64_t frames = [] {
++		const char* value = std::getenv("KYTY_VRAM_GC_PARTIAL_FRAMES");
++		return value != nullptr ? std::strtoull(value, nullptr, 10) : 600ull;
++	}();
++	return frames;
++}
++
++RangeSet TextureCache::SoleOwnedRanges(ImageId id) {
++	RangeSet    ranges;
++	const auto& image = m_slot_images[id];
++	const auto  data  = image.info.data;
++	image.ForEachOwnedRange(data.address, data.size,
++	                        [&](uint64_t begin, uint64_t end) { ranges.Add(begin, end - begin); });
++	// Bytes another image owns too stay there (as in MaterializeOwnedBytes).
++	for (const auto other_id: FindImagesInRegion(data.address, data.size, false)) {
++		const auto* other = m_slot_images.try_get(other_id);
++		if (other_id == id || other == nullptr || !other->registered || other->depth_id || other->IsCpuDirty()) {
++			continue;
++		}
++		other->ForEachOwnedRange(data.address, data.size,
++		                         [&](uint64_t begin, uint64_t end) { ranges.Subtract(begin, end - begin); });
++	}
++	return ranges;
++}
++
++const char* TextureCache::PartialEvictRefusal(ImageId id, uint64_t frame, uint64_t min_age) {
++	const auto& image = m_slot_images[id];
++	if (!image.registered || !image.IsGpuModified()) {
++		return "not-gpu-written";
++	}
++	if (image.depth_id || image.info.IsDepth() || image.info.HasStencil() || image.usage.depth_target) {
++		return "depth";
++	}
++	if (image.usage.video_out || image.bindless_pinned || image.binding.is_bound || image.binding.is_target) {
++		return "in-use";
++	}
++	if (image.info.samples != 1 || image.backing.samples != 1 || image.backing.image == nullptr ||
++	    image.backing.sparse || !image.FullyResident()) {
++		return "layout";
++	}
++	if (frame - std::min(frame, image.frame_accessed_last) <= min_age) {
++		return "recent";
++	}
++	if (image.IsCpuDirty()) {
++		return "cpu-written";
++	}
++	if (image.info.data.size < (4ull << 20u)) {
++		return "small";
++	}
++	if (!BuildDownload(image).valid) {
++		return "no-download";
++	}
++	if (SafeToDownload(image)) {
++		return "whole"; // KYTY_VRAM_GC_FIX takes it
++	}
++	const auto ranges = SoleOwnedRanges(id);
++	uint64_t   first  = UINT64_MAX;
++	uint64_t   last   = 0;
++	ranges.ForEach([&](uint64_t begin, uint64_t end) {
++		first = std::min(first, begin);
++		last  = std::max(last, end);
++	});
++	if (first < last && !m_buffer_cache.IsRegionInOneBuffer(first, last - first) &&
++	    (last - first) / 3 > image.info.data.size / 4) {
++		return "no-gain";
++	}
++	return nullptr;
++}
++
++bool TextureCache::EvictPartialImage(ImageId id) {
++	const auto accounted = m_slot_images[id].AccountedSize();
++	const auto moved     = MaterializeOwnedBytes(m_slot_images[id].info.data, id, {}, "gc-partial");
++	const auto* image    = m_slot_images.try_get(id);
++	if (image == nullptr || !image->registered) {
++		return false;
++	}
++	// Bytes that exist nowhere else must be in the buffer now; otherwise the image stays.
++	if (image->IsGpuModified() && !SoleOwnedRanges(id).Empty()) {
++		m_gc_partial_stats.failed++;
++		return false;
++	}
++	m_gc_partial_stats.freed++;
++	m_gc_partial_stats.freed_bytes += accounted;
++	m_gc_partial_stats.moved_bytes += moved;
++	FreeImage(id, HangTrace::ImageFreeReason::GarbageCollect);
++	return true;
++}
++
++void TextureCache::CollectPartialImages(uint64_t frame) {
++	if (!g_vram_gc_partial.On() || !AliasBytesEnabled() || frame < m_gc_partial_next_frame ||
++	    !m_scheduler.Active() || m_scheduler.Current().IsInvalid()) {
++		return;
++	}
++	m_gc_partial_next_frame = frame + 4;
++	const auto limit_tick   = LimitTickForAge(frame, VramGcPartialFrames());
++	if (limit_tick == 0) {
++		return;
++	}
++	size_t  scanned = 0;
++	ImageId found {};
++	m_lru_cache.ForEachItemBelow(limit_tick, [&](ImageId id) {
++		if (++scanned > 4096) {
++			return true;
++		}
++		if (m_slot_images.try_get(id) == nullptr || m_gc_fix_pending_ids.contains(id.index) ||
++		    PartialEvictRefusal(id, frame, VramGcPartialFrames()) != nullptr) {
++			return false;
++		}
++		found = id;
++		return true;
++	});
++	if (found) {
++		(void)EvictPartialImage(found);
++	}
++}
++
+ void TextureCache::FinishGcFixEvictions(uint64_t frame) {
+ 	size_t kept = 0;
+ 	for (size_t i = 0; i < m_gc_fix_pending.size(); i++) {
+@@ -11590,6 +11718,7 @@ bool TextureCache::RunBudgetGarbageCollector(uint64_t frame) {
+ 	if (freed < plan.bytes && g_vram_gc_fix.On()) {
+ 		(void)CollectGpuWrittenImages(frame, plan.age_frames, plan.bytes - freed,
+ 		                              m_total_used_memory >= VramBudget::Critical(budget));
++		CollectPartialImages(frame);
+ 	}
+ 	return true;
+ }
+@@ -12139,7 +12268,12 @@ void TextureCache::ReportVram() {
+ 	for (size_t index = 0; index < top; ++index) {
+ 		const auto& entry = entries[index];
+ 		const auto& image = m_slot_images[entry.id];
+-		VramStats::Line("  top %.1f MiB %ux%ux%u mips=%u layers=%u samples=%u vkfmt=%d %s%s%s "
++		// Why an old GPU-written image is still here (KYTY_VRAM_GC_PARTIAL).
++		const char* refusal =
++		    image.IsGpuModified() && image.registered && entry.age > VramGcPartialFrames()
++		        ? PartialEvictRefusal(entry.id, frame, VramGcPartialFrames())
++		        : "";
++		VramStats::Line("  top %.1f MiB %ux%ux%u mips=%u layers=%u samples=%u vkfmt=%d %s%s%s%s%s "
+ 		                "unused=%llu frames resident_first=%u guest=0x%" PRIx64 "+0x%" PRIx64,
+ 		                ToMiB(entry.bytes), image.info.extent.width, image.info.extent.height,
+ 		                image.info.extent.depth, image.info.resources.levels,
+@@ -12147,6 +12281,8 @@ void TextureCache::ReportVram() {
+ 		                static_cast<int>(image.info.pixel_format), kind_names[entry.kind],
+ 		                image.IsGpuModified() ? " gpu-modified" : "",
+ 		                image.registered ? "" : " awaiting-deletion",
++		                refusal == nullptr || *refusal != 0 ? " kept=" : "",
++		                refusal == nullptr ? "waiting" : refusal,
+ 		                static_cast<unsigned long long>(entry.age), image.resident_first,
+ 		                image.info.data.address, image.info.data.size);
+ 	}
+@@ -12198,6 +12334,17 @@ void TextureCache::ReportVram() {
+ 		                ToMiB(m_budget_freed_bytes),
+ 		                static_cast<unsigned long long>(m_pressure_frames != 0 ? m_pressure_frames
+ 		                                                                       : VramBudget::DefaultAgeFrames));
++		VramStats::Line("GPU-written images: whole (KYTY_VRAM_GC_FIX %s) freed %llu / %.1f MiB, cancelled %llu, "
++		                "failed %llu | partly owned (KYTY_VRAM_GC_PARTIAL %s) freed %llu / %.1f MiB, moved %.1f MiB, "
++		                "failed %llu",
++		                g_vram_gc_fix.On() ? "on" : "off", static_cast<unsigned long long>(m_gc_fix_stats.freed),
++		                ToMiB(m_gc_fix_stats.freed_bytes),
++		                static_cast<unsigned long long>(m_gc_fix_stats.cancelled),
++		                static_cast<unsigned long long>(m_gc_fix_stats.failed),
++		                g_vram_gc_partial.On() ? "on" : "off",
++		                static_cast<unsigned long long>(m_gc_partial_stats.freed),
++		                ToMiB(m_gc_partial_stats.freed_bytes), ToMiB(m_gc_partial_stats.moved_bytes),
++		                static_cast<unsigned long long>(m_gc_partial_stats.failed));
+ 	}
+ }
+ 
+diff --git a/src/graphics/host_gpu/renderer/cache/textureCache.h b/src/graphics/host_gpu/renderer/cache/textureCache.h
+index c4765fcc..8d4e1971 100644
+--- a/src/graphics/host_gpu/renderer/cache/textureCache.h
++++ b/src/graphics/host_gpu/renderer/cache/textureCache.h
+@@ -930,6 +930,19 @@ private:
+ 	std::unordered_set<uint32_t> m_gc_fix_pending_ids; // ImageId indices in m_gc_fix_pending
+ 	GcFixStats                   m_gc_fix_stats;
+ 	uint64_t                     m_gc_fix_log_frame = 0;
++	// KYTY_VRAM_GC_PARTIAL (textureCache.cpp, CollectPartialImages): old GPU-written colour images
++	// that own only a part of their bytes.
++	struct GcPartialStats {
++		uint64_t freed = 0, freed_bytes = 0, moved_bytes = 0, failed = 0;
++	};
++	void CollectPartialImages(uint64_t frame);
++	bool EvictPartialImage(ImageId id);
++	// Why the collector leaves this image alone; nullptr when it may take it.
++	[[nodiscard]] const char* PartialEvictRefusal(ImageId id, uint64_t frame, uint64_t min_age);
++	// The bytes this image owns and no other image does.
++	[[nodiscard]] RangeSet SoleOwnedRanges(ImageId id);
++	GcPartialStats         m_gc_partial_stats;
++	uint64_t               m_gc_partial_next_frame = 0;
+ 	uint64_t           m_budget_freed       = 0;
+ 	uint64_t           m_budget_last        = 0; // planning budget at the last collection
+ 	std::deque<std::pair<uint64_t, uint64_t>> m_frame_ticks;
+diff --git a/tests/ShaderRecompilerComputeTests.cpp b/tests/ShaderRecompilerComputeTests.cpp
+index 73edf800..89be3433 100644
+--- a/tests/ShaderRecompilerComputeTests.cpp
++++ b/tests/ShaderRecompilerComputeTests.cpp
+@@ -405,6 +405,24 @@ struct TextureCacheTestAccess {
+   static void SetExactRangeMode(TextureCache &cache, int mode) {
+     cache.m_exact_range_mode = mode;
+   }
++  // KYTY_VRAM_GC_PARTIAL: why the collector leaves the image alone (null: it may take it), and one
++  // eviction.
++  static const char *PartialEvictRefusal(TextureCache &cache, ImageId id, uint64_t min_age) {
++    auto lock = Lock(cache);
++    return cache.PartialEvictRefusal(id, cache.m_frame.load(), min_age);
++  }
++  static bool EvictPartialImage(TextureCache &cache, ImageId id) {
++    auto lock = Lock(cache);
++    return cache.EvictPartialImage(id);
++  }
++  static uint64_t CollectPartialImages(TextureCache &cache) {
++    auto lock = Lock(cache);
++    const auto before = cache.m_gc_partial_stats.freed;
++    cache.m_gc_partial_next_frame = 0;
++    cache.NoteFrameTick(cache.m_frame.load(), cache.m_gc_tick++);
++    cache.CollectPartialImages(cache.m_frame.load());
++    return cache.m_gc_partial_stats.freed - before;
++  }
+   // KYTY_IMAGE_GPU_KEEP.
+   static void SetGpuKeep(TextureCache &cache, bool keep) { cache.m_gpu_keep = keep; }
+   // KYTY_IMAGE_GC_FILTER.
+@@ -12079,6 +12097,142 @@ public:
+         0, where, tally);
+   }
+ 
++  // KYTY_VRAM_GC_PARTIAL: old render targets that lost a part of their bytes to other writers are
++  // freed, and every byte still reads as the PS5 holds it. (KYTY_VRAM_GC_PARTIAL=1 and
++  // KYTY_VRAM_GC_PARTIAL_FRAMES=2 in the environment also run the collector's own walk.)
++  void CheckPartialImageEviction() {
++    constexpr const char *name = "PartialImageEviction";
++    EnsureRuntimeContext();
++    if (!TextureCache::AliasBytesEnabled()) {
++      std::printf("[gpu]     %-32s skipped (KYTY_ALIAS_BYTES=0)\n", name);
++      return;
++    }
++    constexpr uint64_t base = 0x0000000272000000ull;
++    constexpr uint32_t sentinel = 0x7f7f7f7fu;
++    constexpr uint32_t written = 0x3c003800u;
++    const auto x = MakeAliasSurface("X", base, 1920, 1080);
++    // Whole blocks: a target owns its last blocks completely, also the rows below its height.
++    const auto y = MakeAliasSurface("Y", base, 1280, 704);
++    const auto find = [&](AliasHeap &heap, const AliasSurface &surface) {
++      return TextureCacheTestAccess::FindSameBacking(
++          heap.owner->GetTextureCache(),
++          AliasDesc(surface, TextureCache::BindingType::RenderTarget).info);
++    };
++    const auto refusal = [&](AliasHeap &heap, ImageId id, uint64_t min_age) {
++      const char *result = nullptr;
++      OnGpuThread(*heap.owner, [&] {
++        result = TextureCacheTestAccess::PartialEvictRefusal(heap.owner->GetTextureCache(), id,
++                                                             min_age);
++      });
++      return std::string(result != nullptr ? result : "");
++    };
++    const auto evict = [&](AliasHeap &heap, ImageId id) {
++      bool done = false;
++      OnGpuThread(*heap.owner, [&] {
++        done = TextureCacheTestAccess::EvictPartialImage(heap.owner->GetTextureCache(), id);
++      });
++      return done;
++    };
++    const auto check = [&](AliasHeap &heap, const AliasSurface &surface, const char *what) {
++      AliasTally tally;
++      AliasCompareTexels(heap, surface, AliasSample(heap, surface), "sample", tally);
++      Require(name, what, tally.wrong == 0,
++              (std::to_string(tally.wrong) + " of " + std::to_string(tally.total) +
++               " texels wrong:" + tally.detail)
++                  .c_str());
++    };
++    const vk::Rect2D whole_x{{0, 0}, {x.width, x.height}};
++    const vk::Rect2D whole_y{{0, 0}, {y.width, y.height}};
++
++    // 1. A smaller target at the same address took the first bytes; the old one goes.
++    {
++      auto heap = OpenAliasHeap(base, 0x2000000, sentinel);
++      AliasDraw(*heap, x, MakeAliasColour(1), whole_x);
++      const auto id = find(*heap, x);
++      Require(name, "image found", static_cast<bool>(id), "the render target is not in the cache");
++      AliasFrame(*heap);
++      Require(name, "whole image is left to KYTY_VRAM_GC_FIX", refusal(*heap, id, 0) == "whole",
++              refusal(*heap, id, 0).c_str());
++      AliasDraw(*heap, y, MakeAliasColour(2), whole_y);
++      AliasFrame(*heap);
++      Require(name, "a recent image stays", refusal(*heap, id, 1000) == "recent",
++              refusal(*heap, id, 1000).c_str());
++      Require(name, "an old one may go", refusal(*heap, id, 0).empty(),
++              refusal(*heap, id, 0).c_str());
++      Require(name, "evicted", evict(*heap, id) && !find(*heap, x),
++              "the partly owned image is still in the cache");
++      check(*heap, y, "the newer target keeps its bytes");
++      check(*heap, x, "the old target comes back from the buffer");
++      CloseAliasHeap(*heap);
++    }
++
++    // 2. Buffer writes took bytes in the middle and at the end, then a second eviction after
++    //    the image was rebuilt and drawn again.
++    {
++      auto heap = OpenAliasHeap(base, 0x2000000, sentinel);
++      for (uint32_t round = 0; round < 2; ++round) {
++        AliasDraw(*heap, x, MakeAliasColour(10 + round), whole_x);
++        AliasFill(*heap, x.address + 0x130000, 0x450000, written + round);
++        AliasFill(*heap, x.address + x.size - 0x20000, 0x20000, written + 7 + round);
++        AliasFrame(*heap);
++        const auto id = find(*heap, x);
++        Require(name, "written image may go", refusal(*heap, id, 0).empty(),
++                refusal(*heap, id, 0).c_str());
++        Require(name, "written image evicted", evict(*heap, id), "it stayed in the cache");
++        const auto bytes = AliasReadBytes(*heap, x.address, x.size);
++        Require(name, "the buffer holds every byte",
++                std::memcmp(bytes.data(), &heap->shadow[x.address - heap->base], x.size) == 0 ||
++                    TileHasPadding(*heap, x, bytes),
++                "a byte that a texel covers differs");
++        check(*heap, x, "rebuilt after the eviction");
++      }
++      CloseAliasHeap(*heap);
++    }
++
++    // 3. The collector's own walk takes it, once it is old enough.
++    if (const char *on = std::getenv("KYTY_VRAM_GC_PARTIAL");
++        on != nullptr && std::strcmp(on, "1") == 0) {
++      auto heap = OpenAliasHeap(base, 0x2000000, sentinel);
++      AliasDraw(*heap, x, MakeAliasColour(20), whole_x);
++      AliasDraw(*heap, y, MakeAliasColour(21), whole_y);
++      const auto id = find(*heap, x);
++      uint64_t freed = 0;
++      int frames = 0;
++      std::string why;
++      for (; frames < 12 && freed == 0; ++frames) {
++        AliasFrame(*heap);
++        OnGpuThread(*heap->owner, [&] {
++          freed += TextureCacheTestAccess::CollectPartialImages(heap->owner->GetTextureCache());
++        });
++        why = find(*heap, x) ? refusal(*heap, id, 2) : "gone";
++      }
++      Require(name, "the collector's walk", freed == 1 && frames > 2 && !find(*heap, x),
++              ("freed " + std::to_string(freed) + " after " + std::to_string(frames) + " frames; refused: " + why)
++                  .c_str());
++      check(*heap, y, "the current target after the walk");
++      check(*heap, x, "the old target after the walk");
++      CloseAliasHeap(*heap);
++    } else {
++      std::printf("[gpu]       the collector's walk is off (KYTY_VRAM_GC_PARTIAL)\n");
++    }
++    std::printf("[gpu]     %-32s ok\n", name);
++  }
++
++  // Bytes no texel covers may differ: only the covered ones must be equal.
++  static bool TileHasPadding(const AliasHeap &heap, const AliasSurface &surface,
++                             const std::vector<uint8_t> &bytes) {
++    for (uint32_t y = 0; y < surface.height; ++y) {
++      for (uint32_t x = 0; x < surface.width; ++x) {
++        const auto address = AliasTexelAddress(surface, x, y);
++        if (std::memcmp(&bytes[address - surface.address], &heap.shadow[address - heap.base], 8) !=
++            0) {
++          return false;
++        }
++      }
++    }
++    return true;
++  }
++
+   void CheckAliasBytesAcrossPartialWrites() {
+     constexpr const char *name = AliasTestName;
+     EnsureRuntimeContext();
+@@ -63691,6 +63845,11 @@ int main(int argc, char **argv) {
+     vulkan.CheckAliasBytesAcrossPartialWrites();
+     return 0;
+   }
++  if (argc == 2 && std::strcmp(argv[1], "--partial-eviction-only") == 0) {
++    VulkanHarness vulkan;
++    vulkan.CheckPartialImageEviction();
++    return 0;
++  }
+   if (argc == 2 && std::strcmp(argv[1], "--image-pressure-retirement-only") == 0) {
+     VulkanHarness vulkan;
+     vulkan.CheckImagePressureRetirement();
+@@ -64464,6 +64623,7 @@ int main(int argc, char **argv) {
+   vulkan.CheckUnifiedImageViewCache();
+   vulkan.CheckTexelSyncOverStaleGpuDirtyBytes();
+   vulkan.CheckAliasBytesAcrossPartialWrites();
++  vulkan.CheckPartialImageEviction();
+   vulkan.CheckPackedTextureComponents();
+   vulkan.CheckCubeFaceStorageExpansion();
+   const auto tests = MakeCases();

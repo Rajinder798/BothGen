@@ -34,6 +34,7 @@ import threading
 import time
 import xml.etree.ElementTree as ElementTree
 
+import code_samples
 import psf
 
 
@@ -86,7 +87,8 @@ PS5_SMALL_CARD_MB = 7000
 PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_TEXTURE_STAGING_REBAR": "0",
                   "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64",
                   # In Astro Bot 700 MB of pictures the game had stopped using stayed on the card.
-                  "KYTY_VRAM_GC_FIX": "1"}
+                  # Most of them had lost a part of their memory to newer ones: this project's patch frees those too.
+                  "KYTY_VRAM_GC_FIX": "1", "KYTY_VRAM_GC_PARTIAL": "1"}
 # Changes to one version of a game in memory, for the same cards. The game's files stay as they are.
 PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_CHANGES = "ps5-game-changes.json"  # The changes for the chosen upscaling, as the engine gets them
@@ -1065,7 +1067,8 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
         (work / name).unlink(missing_ok=True)
     settings, free = {**changes, **ps5_settings(engine, game["title_id"], work)}, memory()
     with record_gpu(work / GPU_LOG), record_cpu(work / CPU_LOG), ps5_speed_test(work, settings) as live, \
-            environment({**settings, **live}), frame_generation(work, extra_frames), log.open("wb") as output:
+            environment({**settings, **live}), frame_generation(work, extra_frames), \
+            code_samples.record_code(work, Path(engine)), log.open("wb") as output:
         code = runner(command, cwd=work, stdout=output, stderr=subprocess.STDOUT).returncode
     report = dict(schema_version=1, game=game, engine=str(engine), profile="ps5", command=command, started_at=started,
                   build=ps5_build(), memory_before=free,

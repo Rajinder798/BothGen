@@ -42,6 +42,12 @@
       "path": "research/ps5/sharpen-picture.patch",
       "sha256": "bef371518eb0072e6a38281c440c6af4a5dedf71c819ecd17a2ca736d49a704c",
       "expected_tree": "b3d0227bfd72dfb98d4953ce437eb8c89982fba5"
+    },
+    {
+      "purpose": "Free old images that newer ones have partly written over, and move only the bytes still in use",
+      "path": "research/ps5/free-old-pictures.patch",
+      "sha256": "c2fb8061a670059616dc7bf4f03be3d3a8f7df0593383d54882fd95572c432eb",
+      "expected_tree": "c2da50a3768b97bf84812b4a50ed6feb75621cc0"
     }
   ],
   "cmake_options": {

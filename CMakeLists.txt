@@ -250,6 +250,9 @@ if(BUILD_TESTING)
     add_test(NAME game-app-contract COMMAND ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/game_app_tests.py)
     set_tests_properties(game-app-contract PROPERTIES TIMEOUT 60)
+    add_test(NAME code-samples-contract COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/code_samples_tests.py)
+    set_tests_properties(code-samples-contract PROPERTIES TIMEOUT 60)
     add_test(NAME installer-contract COMMAND ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/installer_tests.py)
     set_tests_properties(installer-contract PROPERTIES TIMEOUT 30)

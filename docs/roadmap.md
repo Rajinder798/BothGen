@@ -120,7 +120,9 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 - [ ] Hold 30 FPS in Astro Bot's levels when the laptop is hot.
 - [x] Test frame generation with this engine.
 - [ ] Test the choice of upscaling, and sharpening.
-- [ ] Free the old 3840x2160 images that stay in video memory (470 to 800 MB), and reuse images instead of making new ones.
+- [x] Free the old 3840x2160 images that stay in video memory. In the first run 215 to 340 MB were left, before 440 to 750.
+- [ ] Reuse images in video memory instead of making new ones.
+- [ ] Find why the start of Sky Garden runs at 17 FPS, and one part of the Aztec level at 15.
 - [ ] Try a second PS5 title.
 - [ ] Review licences before any build is shared.
 
