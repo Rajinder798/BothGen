@@ -244,6 +244,22 @@ physics goes out of control in this level. A console always gives it steps of 1/
 `research/ps5/astro-bot-physics-step.s` limits the step to 1/60 again, for the physics alone. That should keep it stable, as in the runs before the
 clock was changed, but it is not tested in the game yet. The price: below 60 FPS loose objects fall and roll slower than the rest of the game moves.
 
+### Video memory: what is left to save
+
+From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
+[alielmorsy's port of Ghost of Yōtei](https://github.com/alielmorsy/yotei-port) (GPL-2.0, commit `17e815fd`). Nothing here is changed or tested yet.
+
+- In the levels the engine used 2,920 to 3,220 MB; its plan allows 2,947.
+- 470 to 800 MB of that were images not used for more than 600 frames, most of them 3840x2160 targets written by the graphics card. `KYTY_VRAM_GC_FIX`
+  should move such images out, and they stayed. It takes only images that own all of their bytes, and some of these lie over each other's memory,
+  so that is the likely reason; the engine's own counters for it were not logged. It never takes depth images, about 110 MB here.
+- The pool that keeps freed images for the next of their kind was empty in every report of the levels, because it keeps nothing while memory is short.
+  The engine freed 35,120 images (19.9 GB) in that run, and 158,578 (72.9 GB) in the fifteenth run of 2,479 seconds.
+- The author of the port measured on Windows that one operation on video memory takes about 15.7 ms while the card is busy. The port therefore keeps
+  blocks of 64 MB, reuses large images, and prepares memory before the game draws (`db8c1fc6`, `7c8099c2`, `2de33fd7`).
+
+The order that makes sense: first move the old images out with only the bytes they still own, then let the pool keep images again.
+
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
