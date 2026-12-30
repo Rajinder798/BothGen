@@ -282,6 +282,22 @@
       ]
     },
     {
+      "name": "A lost object no longer stops the game",
+      "note": "When the place of a small loose object is no longer a number, the game reads from a null pointer in its physics and stops. This puts the object back where it was and stops it. research/ps5/astro-bot-lost-object.s is the source.",
+      "memory": [
+        {
+          "offset": "74BE100",
+          "off": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "on": "C5F82E3DF4D2E8007A10770E4D85FF0F843CF83AF9E971F93AF9C5F8108330050000C5F85CC8C5F0C2C907C5F854C1C5F057C9C5F81185F0FCFFFFC5F8118D00FDFFFFC683CA05000000C7834806000000000000E9F8F73AF9"
+        },
+        {
+          "offset": "86D94B",
+          "off": "0F823A010000",
+          "on": "0F82AF07C506"
+        }
+      ]
+    },
+    {
       "name": "Code for the game's clock",
       "note": "Unused space behind the game's program. research/ps5/astro-bot-clock.s is the source.",
       "memory": [

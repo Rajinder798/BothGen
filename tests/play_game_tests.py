@@ -451,6 +451,21 @@ class PlayGameTests(unittest.TestCase):
         self.assertEqual((site + 1) // 8, (site + 4) // 8)
         self.assertEqual((body[-1], set(bytes.fromhex(code["off"]))), (0xC3, {0}))
 
+    def test_astro_bot_jumps_to_the_code_for_lost_objects_and_back(self):
+        plan = json.loads((play_game.PS5_PATCHES / "PPSA21567-01.019.000.json").read_text(encoding="utf-8"))
+        code, jump = next(mod["memory"] for mod in plan["mods"] if mod["name"].startswith("A lost object"))
+        start, body = int(code["offset"], 16), bytes.fromhex(code["on"])
+
+        def target(at, length, data):
+            return at + length + int.from_bytes(data[length - 4:length], "little", signed=True)
+
+        self.assertEqual(target(0x86D94B, 6, bytes.fromhex(jump["off"])), 0x86DA8B)
+        self.assertEqual(target(int(jump["offset"], 16), 6, bytes.fromhex(jump["on"])), start)
+        self.assertEqual([target(start + 0x0F, 6, body[0x0F:]), target(start + 0x15, 5, body[0x15:]),
+                          target(start + 0x54, 5, body[0x54:])], [0x86D951, 0x86DA8B, 0x86D951])
+        clock = next(mod["memory"][0] for mod in plan["mods"] if mod["name"].startswith("Code for"))
+        self.assertLessEqual(int(clock["offset"], 16) + len(clock["on"]) // 2, start)
+
     def test_frame_generation_reaches_both_engines_and_nothing_else(self):
         layer = self.root / "framegen"
         layer.mkdir()

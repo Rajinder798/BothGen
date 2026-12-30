@@ -1,11 +1,12 @@
 # What to test next
 
-Written on 30 December 2026. The app has two new settings, **Upscaling** and **Sharpening**. The engine changed for
-them, so it needs one update.
+Written on 30 December 2026. The app has two new settings, **Upscaling** and **Sharpening**, and the engine
+on the laptop is updated for them.
 
-## A. Update
+## A. The level that crashed
 
-Close the app, open it again and choose **Engine update ready**. Wait until it is finished.
+Start Astro Bot with the settings of the last run and play the new level with the Aztec buildings in the sky for at
+least 5 minutes. The first time a new level is slow while its shaders are built; let that pass.
 
 ## B. Astro Bot, two short sessions in the same level
 

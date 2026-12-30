@@ -217,6 +217,14 @@ run before (29.4), where it was played first: now it came after five minutes of 
 Eight stops of more than half a second, all while levels changed or loaded. So heat decides the frame rate now. The game does not ask
 for the console's Power Saver mode, so the engine's `KYTY_POWER_SAVER` cannot help it. The owner accepts the softer picture of 1024x576.
 
+Fourteenth run, the same day, 488 seconds, the first with the choice of upscaling: Quality (1280x720) with sharpening. The level
+`armadillo_challenge_1` ran at 31 to 50 FPS. **The game crashed** 14 seconds after a new level (`spring_punch_sky_aztec`) had started, which ran at
+about 10 FPS while its shaders were built. It was an error in the game's physics: the speed of a small loose object had grown to 10^19 and its
+place was no longer a number. The game then reads from a null pointer (0x880472). The numbers from the crash report make the game's own
+code stop at the same address outside the engine; with `research/ps5/astro-bot-lost-object.s` it goes on, and objects with ordinary numbers move
+as before. Not tested in the game yet. Why the speed grew is not known. Longer steps of the game's clock at a low frame rate may have a part
+in it: a console always uses 1/60 of a second.
+
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
