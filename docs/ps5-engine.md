@@ -273,6 +273,11 @@ The patch freed 59 images that had lost a part of their bytes (2,209 MB in all) 
 run, so the frame rates cannot be compared directly. What is left are depth images (about 140 MB) and images that still own most of their bytes.
 Of the runs before, the eighteenth had fewer freezes than the seventeenth too, so one run does not prove the difference in freezes.
 
+The twentieth and twenty-first runs (298 and 321 seconds) had the patch too and played the start of Sky Garden, with the graphics card at 86 to 88 °C. No
+crash, and no image went to the computer's memory. The level starts at about 17 FPS with nearly 5,000 draws in a frame, and reaches 20 to 29 further on.
+A video of the last run shows no black or flashing pictures. Another player of the fork reports slow motion there after breaking a box or hitting an enemy, on
+an RTX 3080 and a Core i7-12700K. In the video the frame rate follows the view and not such events, so that was not seen on this laptop.
+
 ### Video memory: what is left to save
 
 From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
