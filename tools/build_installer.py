@@ -26,7 +26,7 @@ CONTRACT = ROOT / "config/installer.json"
 ENGINE = ROOT / "build/upstream/windows-x64-aliasing/shadPS4.exe"
 EVIDENCE = ROOT / "build/upstream/aliasing-evidence/aliasing-build.json"
 WORK = ROOT / "build/installer"
-PROGRAM = ("tools/play_game.py", "tools/game_app.py", "tools/folder_dialog.py", "tools/psf.py",
+PROGRAM = ("tools/play_game.py", "tools/code_samples.py", "tools/game_app.py", "tools/folder_dialog.py", "tools/psf.py",
            "tools/app/index.html", "tools/app/app.css", "tools/app/app.js", "tools/app/icon.svg")
 # With this file present Python ignores the PC's own Python settings and looks only here.
 SEARCH_PATH = "{library}\n.\n..\\tools\n"
