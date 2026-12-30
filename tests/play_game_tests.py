@@ -363,6 +363,24 @@ class PlayGameTests(unittest.TestCase):
         self.assertEqual(seen[0], seen[1])
         self.assertEqual(seen[0][0], "KYTY_A=9")
 
+    def test_ps5_speed_test_can_switch_the_extra_frames(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        (work / "ps5-speed-test.json").write_text(json.dumps(dict(seconds=0.05, ways={"none": {"EXTRA_FRAMES": "0"}})))
+        seen = []
+
+        def runner(command, cwd, **output):
+            until = time.monotonic() + 5
+            while len(seen) < 3 and time.monotonic() < until:
+                switch = (cwd / "frame-generation-switch.txt").read_text()
+                if switch and switch not in seen[-1:]:
+                    seen.append(switch)
+            self.assertNotIn("EXTRA_FRAMES", Path(os.environ["KYTY_LIVE_FILE"]).read_text())
+            return SimpleNamespace(returncode=0)
+
+        play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        self.assertEqual(seen, ["1", "0", "1"])
+
     def test_ps5_patches_are_for_one_version_and_small_cards(self):
         game, seen = play_game.inspect_game(self.ps5_game()), []
 

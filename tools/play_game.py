@@ -92,6 +92,7 @@ PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
 # For development: ways to set the engine that take turns while the game runs, to find the fastest.
 PS5_SPEED_TEST, PS5_LIVE = "ps5-speed-test.json", "ps5-live.txt"
+EXTRA_FRAMES = "EXTRA_FRAMES"  # In a way of the speed test: 0 for none from frame generation
 
 BASE_CONFIG = {
     "General": {"show_fps_counter": True},
@@ -570,6 +571,7 @@ def explain_no_memory(needed, seconds, free, programs):
 FRAME_GENERATION = ROOT / ("framegen" if INSTALLED else "build/framegen")
 FRAME_GENERATION_LAYER = "VK_LAYER_PS4RUNTIME_frame_generation"
 FRAME_GENERATION_LOG = "frame-generation.txt"
+FRAME_GENERATION_SWITCH = "frame-generation-switch.txt"  # 0 stops the extra frames while a game runs
 GENERATED = re.compile(r"([\d.]+) frames a second from the game, ([\d.]+) shown, (\d+) made, ([\d.]+) ms each, "
                        r"(\d+) new scenes, in ([\d.]+) s")
 
@@ -610,7 +612,8 @@ def frame_generation(work, wanted):
 
     with environment(dict(VK_LAYER_PATH=together("VK_LAYER_PATH", str(FRAME_GENERATION)),
                           VK_INSTANCE_LAYERS=together("VK_INSTANCE_LAYERS", FRAME_GENERATION_LAYER),
-                          PS4_RUNTIME_FRAMEGEN_LOG=str(log))):
+                          PS4_RUNTIME_FRAMEGEN_LOG=str(log),
+                          PS4_RUNTIME_FRAMEGEN_SWITCH=str(work / FRAME_GENERATION_SWITCH))):
         yield
 
 
@@ -855,8 +858,9 @@ def ps5_speed_test(work, settings):
     test = json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8")) if (work / PS5_SPEED_TEST).is_file() else {}
     ways, always, stop = list(test.get("ways", {}).values()), test.get("always", {}), threading.Event()
     names = sorted({name for way in ways for name in way})
-    if not all(re.fullmatch(r"KYTY_[A-Z0-9_]+", name) for name in [*names, *always]):
-        raise PlayError(f"{PS5_SPEED_TEST} may only hold KYTY_ settings.")
+    if not all(re.fullmatch(r"KYTY_[A-Z0-9_]+", name) for name in [*names, *always] if name != EXTRA_FRAMES):
+        raise PlayError(f"{PS5_SPEED_TEST} may only hold KYTY_ settings and {EXTRA_FRAMES}.")
+    (work / FRAME_GENERATION_SWITCH).write_text("1", encoding="ascii")
     if not ways:
         yield always
         return
@@ -865,8 +869,10 @@ def ps5_speed_test(work, settings):
     def write(number, way=None):
         if way is None:
             way = ways[number // 2 % len(ways)] if number % 2 else {}
-        lines = [f"{name}={way.get(name, settings.get(name) or '')}" for name in names]
+        lines = [f"{name}={way.get(name, settings.get(name) or '')}" for name in names if name != EXTRA_FRAMES]
         with contextlib.suppress(OSError):  # The engine may be reading it; the next turn comes soon.
+            (work / FRAME_GENERATION_SWITCH).write_text(way.get(EXTRA_FRAMES, "1"), encoding="ascii")
+        with contextlib.suppress(OSError):
             (work / PS5_LIVE).write_text("\n".join([*lines, f"KYTY_LIVE_SEQ={number}", ""]), encoding="ascii")
 
     def turns():
@@ -1008,7 +1014,7 @@ def game_changes(path):
     """The changes that start switched off, as the engine's switch for them: a bit for each, the first is 1."""
     mods = json.loads(path.read_text(encoding="utf-8")).get("mods", ())
     off = sum(1 << number for number, mod in enumerate(mods) if mod.get("start") == "off")
-    return {"KYTY_GAME_MODS_OFF": str(off)} if off else {}
+    return {"KYTY_GAME_MODS_OFF": str(off)} if mods else {}
 
 
 def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.run, extra_frames=False):

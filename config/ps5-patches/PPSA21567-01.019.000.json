@@ -78,7 +78,6 @@
     },
     {
       "name": "No shadows from very small things",
-      "start": "off",
       "note": "The game can leave out a shadow narrower than so many pixels of the shadow map (ShadowRatioCullingPixelCount). The level's value is replaced by 16 of the map's 2048.",
       "memory": [
         {
@@ -90,7 +89,6 @@
     },
     {
       "name": "At most two shadow layers",
-      "start": "off",
       "note": "The sun's shadow is drawn in 2 to 4 layers for near and far (DirShadowCascadeCap). This stops at 2.",
       "memory": [
         {
@@ -107,7 +105,6 @@
     },
     {
       "name": "Models as detailed as 1280x720 can show",
-      "start": "off",
       "note": "The game picks a simpler model when a thing is small on the screen. Leaving out one doubling halves the size it works with, so the simpler ones come at half the distance.",
       "memory": [
         {
@@ -119,7 +116,6 @@
     },
     {
       "name": "Small effects fade out sooner",
-      "start": "off",
       "note": "The game fades out effects that are very small on the screen. Leaving out one doubling halves the size it works with, so that begins at half the distance.",
       "memory": [
         {

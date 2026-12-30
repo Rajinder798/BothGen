@@ -114,7 +114,7 @@ of its time in the collector that releases unused buffers, almost all of it wait
 memory mark, which a 4 GB card never leaves in this level, it runs about eight times a frame and first waited for
 every unfinished copy to guest memory. A committed draw itself takes 6.5 to 7.5 microseconds; the fork's notes give 5.4 on
 a Ryzen 9 7950X3D. `research/ps5/collector-without-waiting.patch` passes over the buffers of unfinished copies
-instead; `KYTY_GC_NO_WAIT=0` brings the waiting back. It was built on the test laptop and has not run in the game yet.
+instead; `KYTY_GC_NO_WAIT=0` brings the waiting back.
 
 In the same run seven groups of settings that the fork leaves off were compared, two or three turns each. None gave
 a clear gain; all together cost 9%.
@@ -125,9 +125,25 @@ With less waiting the graphics card comes next. In a recorded frame of this leve
 names in its scene settings (`ShadowRatioCullingPixelCount`, `DirShadowCascadeCap`, and the choice of a model's detail by
 its size on the screen). Four more changes in the game's patch file use them, in memory only like the others: no
 shadows narrower than 16 pixels of the shadow map, at most two shadow layers instead of three, and models as detailed
-as the lower picture size can show. The fourth lets very small effects fade out sooner. They start switched off, because nobody has seen them in the game yet.
+as the lower picture size can show. The fourth lets very small effects fade out sooner.
 `research/ps5/switch-game-changes.patch` lets `KYTY_GAME_MODS_OFF` switch such changes while the game runs: a number with
-a bit for each change that is off, 1 for the first. Without a bit for them the first two are always on.
+a bit for each change that is off, 1 for the first. The first two cannot be switched while the game runs.
+
+Ninth run, 30 December 2026, 971 seconds, closed normally, with both patches and with frame generation, which had not
+run with this engine before. The owner played Sky Garden to its end. The game ran at 19 FPS on average in the first
+five minutes of the level (17 to 19 at its start, 15 to 17 in the eighth run without frame generation), and at 23.5 in
+the next five with the four changes on, partly because later areas are easier. Frame generation showed twice that. The
+slowest 1% of frames were at about 15 FPS. Turns of ten seconds, each against its neighbours:
+
+- With the old waiting 6% and 10% slower. The committing thread's wait for the graphics card fell from about 10 to
+  less than 1 ms a frame, and the collector from about 5 to 0.2 ms.
+- All four game changes together 8.2% and 8.5% faster. Alone each turn differed too much to tell them apart, as the
+  owner was moving. All four now start switched on; `"start": "off"` in the file would switch one off again.
+
+The limit has moved: later in the level the committing thread waited 10 to 16 ms a frame for new work while the
+graphics card was 95 to 98% busy. That card held at 87 degrees and slowed down from 1,890 MHz to about 1,300. Not
+known yet: how much of the card's time frame generation takes from the game. `EXTRA_FRAMES` in the speed test below
+switches it off and on for that.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
@@ -135,7 +151,7 @@ To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"se
 holds settings for the whole run, such as the engine's own measurements: `KYTY_CP_GAP_STATS` (time of the
 committing thread by cause) and `KYTY_CP_SAMPLER` (what it is doing, sampled). `last-run.json` also has the
 processor's real speed under `cpu`, and Windows' power mode. `"until": 480` ends the turns after that many seconds, and
-`"last"` names the way that then stays.
+`"last"` names the way that then stays. `{"EXTRA_FRAMES": "0"}` in a way stops the frames made by frame generation.
 
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
 The fork's notes measured about 6.3 GB for this

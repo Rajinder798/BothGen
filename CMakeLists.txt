@@ -193,7 +193,7 @@ if(BUILD_TESTING)
         runtime_warnings(framegen-layer-tests)
         add_test(NAME framegen-layer COMMAND framegen-layer-tests)
         set_tests_properties(framegen-layer PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE
-            ENVIRONMENT "VK_LAYER_PATH=${framegen_layer};VK_INSTANCE_LAYERS=VK_LAYER_PS4RUNTIME_frame_generation;PS4_RUNTIME_FRAMEGEN_LOG=${framegen_layer}/log.txt")
+            ENVIRONMENT "VK_LAYER_PATH=${framegen_layer};VK_INSTANCE_LAYERS=VK_LAYER_PS4RUNTIME_frame_generation;PS4_RUNTIME_FRAMEGEN_LOG=${framegen_layer}/log.txt;PS4_RUNTIME_FRAMEGEN_SWITCH=${framegen_layer}/switch.txt")
         add_executable(framegen-picture tests/framegen_picture.cpp framegen/generator.cpp)
         target_include_directories(framegen-picture PRIVATE framegen)
         target_link_libraries(framegen-picture PRIVATE Vulkan::Vulkan)

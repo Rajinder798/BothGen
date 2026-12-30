@@ -73,6 +73,38 @@ static void Require(VkResult result, const char* what) {
     }
 }
 
+/// Lets a measurement stop and start the making of frames while the game runs: 0 in the file stops it.
+class Switch {
+public:
+    bool IsOn() {
+        if (const auto now = Clock::now(); now >= next_look) {
+            next_look = now + std::chrono::milliseconds{250};
+            Look();
+        }
+        return is_on;
+    }
+
+private:
+    void Look() {
+#ifdef _WIN32
+        const wchar_t* path = _wgetenv(L"PS4_RUNTIME_FRAMEGEN_SWITCH");
+        std::FILE* const file = path ? _wfopen(path, L"r") : nullptr;
+#else
+        const char* path = std::getenv("PS4_RUNTIME_FRAMEGEN_SWITCH");
+        std::FILE* const file = path ? std::fopen(path, "r") : nullptr;
+#endif
+        if (file) {
+            if (const int first = std::fgetc(file); first != EOF) { // Empty while it is written
+                is_on = first != '0';
+            }
+            std::fclose(file);
+        }
+    }
+
+    Clock::time_point next_look{};
+    bool is_on{true};
+};
+
 static double RefreshRate() {
     if (const char* given = std::getenv("PS4_RUNTIME_FRAMEGEN_REFRESH")) {
         return std::atof(given);
@@ -590,10 +622,14 @@ private:
     void Handle(const Arrival& arrival) {
         const auto started = Clock::now();
         Frame& now = frames[arrival.index];
-        const bool can_make = pace.Arrived(arrival.at) && last.has_value();
+        const bool is_on = extra_frames.IsOn();
+        const bool can_make = pace.Arrived(arrival.at) && last.has_value() && is_on && is_prepared;
         Work_& work = Begin();
         Move(work.commands, now.image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_GENERAL);
-        generator->Prepare(work.commands, now.picture);
+        if (is_on) {
+            generator->Prepare(work.commands, now.picture);
+        }
+        is_prepared = is_on;
         if (can_make) {
             generator->Between(work.commands, frames[*last].picture, now.picture);
         }
@@ -791,6 +827,8 @@ private:
     // Only the worker uses these.
     Pace pace;
     SceneWatch scenes;
+    Switch extra_frames;
+    bool is_prepared{}; ///< Whether the last frame can be used to make one
     VkBuffer sign{};
     VkDeviceMemory sign_memory{};
     char* sign_pixels{};

@@ -62,6 +62,13 @@ was 54% busy. The layer worked on a queue of its own.
   as others. At a display setting of 120 Hz each stays equally long. Whether this can be seen is
   not known.
 
+## First run with the PS5 engine, 30 December 2026
+
+Astro Bot in a window, 971 seconds, closed normally: 29.9 FPS from the game on average, twice that shown, 29,065 frames
+made. In the first level 16 to 25 FPS became 32 to 50. A frame took 6 to 12 ms to make while the graphics card was
+95% busy. The game itself may be slower for it; that is the next thing to measure. For this a file named by
+`PS4_RUNTIME_FRAMEGEN_SWITCH` can stop the extra frames while a game runs: it holds 0 or 1.
+
 ## Checked before that run
 
 On Linux with a software graphics driver, 29 December 2026:
@@ -78,7 +85,6 @@ On Linux with a software graphics driver, 29 December 2026:
 - The Windows library was run by a Windows program under Wine, with the official Vulkan loader and
   through the launcher's own code.
 
-Not tested: full screen, how even the frames look on a real display, and the PS5 engine. That engine shows its picture with
-the same calls and formats, and its changes to sparse memory go through the layer's lock, judged from its source; it
-has not run with the layer. In a slow game the engine's own lock is held while a frame waits its turn, so uneven frames
+Not tested: full screen, and how even the frames look on a real display. The PS5 engine shows its picture with
+the same calls and formats, and its changes to sparse memory go through the layer's lock. In a slow game the engine's own lock is held while a frame waits its turn, so uneven frames
 may cost speed there.
