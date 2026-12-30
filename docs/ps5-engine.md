@@ -225,6 +225,18 @@ code stop at the same address outside the engine; with `research/ps5/astro-bot-l
 as before. Not tested in the game yet. Why the speed grew is not known. Longer steps of the game's clock at a low frame rate may have a part
 in it: a console always uses 1/60 of a second.
 
+Fifteenth run, the same day, 2,479 seconds, the longest so far: Quality (1280x720) with sharpening and frame generation, closed normally,
+with the change for lost objects in place. The level of the crash was not played, so that change is still not proven in the game. Pauses are left out:
+
+| Part | Seconds | FPS | Speed of the game | Slowest 1% |
+| --- | --- | --- | --- | --- |
+| `booster_construction` | 1,204 | 26.3 | 93% | 75 ms |
+| World map | 93 | 39.3 | 100% | 32 ms |
+| `spin_drill_natural_cave` | 412 | 27.2 | 95% | 62 ms |
+
+The cave ran at 28.8 FPS and 97% in the thirteenth run at 1024x576, so 1280x720 cost about 6% there. The two runs did not follow the same path. The
+graphics card was at 87 to 88 °C and ran at 1,237 MHz for four fifths of the run.
+
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
