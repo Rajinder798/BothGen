@@ -236,7 +236,9 @@ static std::vector<std::string> ReadLog(const char* path) {
 
 int main() {
     const char* log = std::getenv("PS4_RUNTIME_FRAMEGEN_LOG");
-    Require(log != nullptr, "PS4_RUNTIME_FRAMEGEN_LOG is set");
+    const char* switch_path = std::getenv("PS4_RUNTIME_FRAMEGEN_SWITCH");
+    Require(log && switch_path, "PS4_RUNTIME_FRAMEGEN_LOG and _SWITCH are set");
+    std::ofstream{switch_path} << 1;
     Program program;
     if (!program.Start()) {
         std::puts("No Vulkan driver with an invisible display: skipped");
@@ -250,18 +252,26 @@ int main() {
             std::this_thread::sleep_until(next);
         }
     };
+    program.MakeSwapchain({160, 96}); // A software driver may first compile what it runs
+    play(30, 40);
     program.MakeSwapchain({160, 96});
     play(30, 40);
     program.MakeSwapchain({97, 71}); // The window changed its size
     play(20, 40);
     program.MakeSwapchain({64, 64}); // A loading screen: no extra frames
     play(4, 200);
+    program.MakeSwapchain({120, 90}); // Switched off and on again while it runs
+    std::ofstream{switch_path} << 0;
+    play(20, 40);
+    std::ofstream{switch_path} << 1;
+    play(20, 40);
     program.MakeSwapchain({40, 30}); // Too small: must work without the layer
     play(5, 20);
     program.Finish();
 
     const auto lines = ReadLog(log);
-    const auto matches = [&](std::size_t line, unsigned at_least, unsigned at_most) {
+    const auto matches = [&](std::size_t line, unsigned at_least, unsigned at_most,
+                             double more = 1.5) {
         Require(line < lines.size(), "log line " + std::to_string(line));
         double game = 0.0, shown = 0.0;
         unsigned made = 0;
@@ -272,13 +282,14 @@ int main() {
         Require(made >= at_least && made <= at_most,
                 "between " + std::to_string(at_least) + " and " + std::to_string(at_most) +
                     " frames made: " + lines[line]);
-        Require(made == 0 || shown > game * 1.5, "more frames shown: " + lines[line]);
+        Require(made == 0 || shown > game * more, "more frames shown: " + lines[line]);
     };
-    Require(lines.size() == 7, "seven log lines");
-    matches(1, 24, 30);
-    matches(3, 15, 20);
-    matches(5, 0, 0);
-    Require(lines[6].starts_with("Frame generation is off"), lines[6]);
+    Require(lines.size() == 11, "eleven log lines");
+    matches(3, 24, 30);
+    matches(5, 15, 20);
+    matches(7, 0, 0);
+    matches(9, 10, 20, 1.2); // Only the second half
+    Require(lines[10].starts_with("Frame generation is off"), lines[10]);
     std::puts("Frame generation layer: all checks passed");
     return 0;
 }

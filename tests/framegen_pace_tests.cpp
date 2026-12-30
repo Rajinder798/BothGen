@@ -65,6 +65,22 @@ int main() {
         Require(Play(pace, now, 5.0, 10) == 0, "too slow to look like motion");
     }
     {
+        Pace pace{144.0};
+        pace.Arrived(now);
+        Require(Play(pace, now, 15.0, 50) == 50, "a slow but steady game gets its frames");
+        int made = 0;
+        for (int i = 0; i < 100; ++i) {
+            now += std::chrono::milliseconds{i % 2 ? 90 : 50};
+            made += pace.Arrived(now);
+        }
+        Require(made == 100, "also when they come unevenly");
+        now += std::chrono::milliseconds{200};
+        Require(!pace.Arrived(now), "a freeze stays a freeze");
+        Play(pace, now, 60.0, 60);
+        now += std::chrono::milliseconds{100};
+        Require(!pace.Arrived(now), "at 60 FPS 100 ms are a stop");
+    }
+    {
         SceneWatch scenes;
         for (int i = 0; i < 60; ++i) {
             Require(!scenes.IsCut(0.05), "ordinary motion is no cut");

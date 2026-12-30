@@ -82,7 +82,7 @@ of 25 and the longest 3.7 seconds instead of 17.6. Sky Garden ran at about 15 FP
 card 45 to 65 ms at 1237 MHz, spread over the scene, its lighting and shadows, with 5 to 25 ms of waiting. The
 game had already gone down to its lowest picture size, 1920x1080.
 
-`config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step to 1280x720 on small cards. It
+`config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step on small cards, first to 1280x720. It
 changes the size tables in memory through the engine's `--game-patch`; the game's files stay as they are. It
 also doubles five command buffers, which the engine does by itself only for version 01.018.000. The game's
 program holds the expected bytes at every place; a fourth run
@@ -99,12 +99,108 @@ Sixth run, standing still in Sky Garden for 8 minutes while eight engine setting
 each: none gave more than about 5%; the best was a write window of 1 MiB. The thread that turns the game's
 drawing commands into Vulkan work was busy 100% of the time with about 4,600 draws a frame. So the engine is
 now built as the fork builds its releases, for speed: with LLVM 22.1.3, link-time optimisation and the fork's
-recorded profile of Astro Bot. This build was made on the test laptop on 29 December 2026 without an error. No game
-has been played with it yet, so its gain is not known.
+recorded profile of Astro Bot. This build was made on the test laptop on 29 December 2026 without an error.
+
+Seventh run, 453 seconds with that build, closed normally: Sky Garden at 13 to 15 FPS, so the gain is small. The
+opening ran at 31 to 55 FPS, less than in the fifth run; the build had ended half a minute before, and the
+processor's speed was not recorded. The engine's own counters show where the time goes. One thread reads the game's
+commands, six helpers prepare the draws, one thread commits them in order and one gives them to Vulkan. The prepared
+draws were ready 99.7% of the time, and the reading and the last thread each spent about half of it waiting. The
+committing thread is the limit, as the fork's notes also say.
+
+Eighth run, 685 seconds, closed normally, to measure that thread. Sky Garden ran at 15 to 17 FPS after the laptop had
+cooled down. The processor ran at 2.8 to 3.0 GHz there, of 4.5 GHz at most. In 95,000 samples the thread spent 22.5%
+of its time in the collector that releases unused buffers, almost all of it waiting for the graphics card: above its
+memory mark, which a 4 GB card never leaves in this level, it runs about eight times a frame and first waited for
+every unfinished copy to guest memory. A committed draw itself takes 6.5 to 7.5 microseconds; the fork's notes give 5.4 on
+a Ryzen 9 7950X3D. `research/ps5/collector-without-waiting.patch` passes over the buffers of unfinished copies
+instead; `KYTY_GC_NO_WAIT=0` brings the waiting back.
+
+In the same run seven groups of settings that the fork leaves off were compared, two or three turns each. None gave
+a clear gain; all together cost 9%.
+
+With less waiting the graphics card comes next. In a recorded frame of this level at 1280x720 it worked for 40 ms:
+12.5 ms for the 2,000 draws of the scene's surfaces, 12 ms of compute work and 4.5 ms for shadows, which are 1,840 of the
+4,730 draws and 7.4 of the 17 million triangles. The game's program has settings of its own for this, found by their
+names in its scene settings (`ShadowRatioCullingPixelCount`, `DirShadowCascadeCap`, and the choice of a model's detail by
+its size on the screen). Four more changes in the game's patch file use them, in memory only like the others: no
+shadows narrower than 16 pixels of the shadow map, at most two shadow layers instead of three, and models as detailed
+as the lower picture size can show. The fourth lets very small effects fade out sooner.
+`research/ps5/switch-game-changes.patch` lets `KYTY_GAME_MODS_OFF` switch such changes while the game runs: a number with
+a bit for each change that is off, 1 for the first. The first two cannot be switched while the game runs.
+
+Ninth run, 30 December 2026, 971 seconds, closed normally, with both patches and with frame generation, which had not
+run with this engine before. The owner played Sky Garden to its end. The game ran at 19 FPS on average in the first
+five minutes of the level (17 to 19 at its start, 15 to 17 in the eighth run without frame generation), and at 23.5 in
+the next five with the four changes on, partly because later areas are easier. Frame generation showed twice that. The
+slowest 1% of frames were at about 15 FPS. Turns of ten seconds, each against its neighbours:
+
+- With the old waiting 6% and 10% slower. The committing thread's wait for the graphics card fell from about 10 to
+  less than 1 ms a frame, and the collector from about 5 to 0.2 ms.
+- All four game changes together 8.2% and 8.5% faster. Alone each turn differed too much to tell them apart, as the
+  owner was moving. `"start": "off"` in the file leaves one switched off.
+
+The limit has moved: later in the level the committing thread waited 10 to 16 ms a frame for new work while the
+graphics card was 95 to 98% busy. That card held at 87 degrees and slowed down from 1,890 MHz to about 1,300. Not
+known yet: how much of the card's time frame generation takes from the game. `EXTRA_FRAMES` in the speed test below
+switches it off and on for that.
+
+The owner also found the game in slow motion although 30 to 50 FPS were shown. The program explains it: each picture
+moves the game on by exactly 1/60 of a second (0x3550 returns it), once, with no catching up. At 20 FPS the game
+therefore runs at a third of its speed, whatever is shown. The step has one place, set by the game's own function for
+60, 90 and 120 FPS. Two more changes in the patch file use it: `research/ps5/astro-bot-clock.s`, placed in unused
+space behind the program, sets the step to what the last pictures took, between 1/60 and, now, 1/24 of a second. Run by
+itself with uneven frame times the game's speed came out at 100% for 60 to 30 FPS (100 to 50% before), 95% at
+24 (40) and 84% at 20 (34). `KYTY_GAME_MODS_OFF=128` starts without it.
+
+Tenth run, 30 December 2026, 1476 seconds, closed normally, with that step limited to 1/30: the owner played another
+level with snow (`bumper_enemy_snowy_canyon`) for 18 minutes and found it smoother, "not very smooth but improved". He named no
+problem with movement. The game ran at 26.2 FPS on average there, about 85% of its real speed by the recorded frame times, where a
+fixed step would have given 44%. The graphics card was 95 to 98% busy at 87 degrees and about 1,300 MHz. Turns of ten seconds
+while he played, so with much scatter:
+
+- Without the extra frames 6.9% faster in the middle of six turns, from -15 to +24%. Frame generation costs about that.
+- With all shadow layers 6.6% faster in the middle of five turns, from -3 to +24%, after no gain from leaving one out in the run before.
+  So leaving it out gains nothing, and all layers are back.
+
+88% of the frames came exactly two or three 60 Hz periods after the last: 63% after 33.3 ms and 25% after 50. The
+engine shows a finished frame at the next tick of a 60 Hz clock, as a console does, so a frame of 35 ms takes 50, and the switching between
+the two looks uneven. The fork has a switch to show frames when they are ready, `KYTY_PRESENT_READY_FLIPS`, which had no limit: scenes that can run
+faster than 60 FPS would have run too fast. `research/ps5/show-frames-when-ready.patch` keeps two frames at least one 60 Hz period apart.
+Astro Bot waits only for its own frames and not for the clock, judged from the functions it imports.
+
+Eleventh run, the same day, 523 seconds, closed normally, with that switch on and a longest step of 1/24: the snow level, played to its end,
+at 27.1 FPS on average and about 96% of the game's real speed. The logos and title stayed at 60 FPS. In turns of ten seconds:
+
+- Frames shown when ready: the time from one frame to the next changed by 4.0 ms on average, and by more than 10 ms for 3% of
+  the frames. Waiting for the 60 Hz clock: 9.5 ms, and 52%. The frame rate differed by about 3%. The switch is now part of the game's patch file, under `settings`.
+- Without the extra frames 8.3% faster in the middle of four turns (0 to 18%). `between.comp` looked at up to five motions for
+  every pixel; it now takes equal ones once. That is about half the texture reads in moving Astro Bot pictures, and in tests
+  against true frames the result stays within 0.1 dB, once 1.1 dB at 44 dB. Its cost in the game is not measured yet.
+
+The graphics card is the limit, at 87 degrees and 1,370 to 1,600 MHz. So the lowest picture size is now 1024x576, 64% of the pixels of
+1280x720.
+
+Twelfth run, the same day, 861 seconds, closed normally, with both: the snow level ran at 29.4 FPS on average (27.1 before) and 98% of
+its real speed, and Sky Garden, played to its end afterwards, at 23.9 and 91%. The graphics card had slowed to about 1,280 MHz by then. Without the extra frames the game was
+again about 8% faster in the middle of the turns that had no loading in them, although they needed half the texture reads. The reason was not the graphics card's work:
+frame generation let the game run no faster than about 31 to 36 FPS. See [frame generation](frame-generation.md).
+
+Thirteenth run, the same day, 1044 seconds, closed normally, with frame generation that no longer waits: three levels in one
+run. Sky Garden 24.1 FPS and 91% of its real speed, the snow level 24.8 and 94%, and a cave with mushrooms (`spin_drill_natural_cave`)
+28.8 and 97%. Turning the extra frames off made no clear difference any more: 1.1% slower in the middle of ten turns, from -13 to +27%. The title
+screen ran at 58 FPS with extra frames that took 12 to 14 ms each, which the old way could not do. The snow level was slower than in the
+run before (29.4), where it was played first: now it came after five minutes of Sky Garden, and the graphics card ran at 1,270 MHz and 86 degrees.
+Eight stops of more than half a second, all while levels changed or loaded. So heat decides the frame rate now. The game does not ask
+for the console's Power Saver mode, so the engine's `KYTY_POWER_SAVER` cannot help it. The owner accepts the softer picture of 1024x576.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
-`last-run.json` lists the median gain of each.
+`last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
+holds settings for the whole run, such as the engine's own measurements: `KYTY_CP_GAP_STATS` (time of the
+committing thread by cause) and `KYTY_CP_SAMPLER` (what it is doing, sampled). `last-run.json` also has the
+processor's real speed under `cpu`, and Windows' power mode. `"until": 480` ends the turns after that many seconds, and
+`"last"` names the way that then stays. `{"EXTRA_FRAMES": "0"}` in a way stops the frames made by frame generation.
 
 F12 saves a picture to `user/screenshots` in the title's folder and F2 shows the engine's own speed display.
 The fork's notes measured about 6.3 GB for this

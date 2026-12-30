@@ -92,6 +92,7 @@ PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_FRAMES, PS5_VIDEO_MEMORY = "ps5-frames.csv", "ps5-video-memory.txt"
 # For development: ways to set the engine that take turns while the game runs, to find the fastest.
 PS5_SPEED_TEST, PS5_LIVE = "ps5-speed-test.json", "ps5-live.txt"
+EXTRA_FRAMES = "EXTRA_FRAMES"  # In a way of the speed test: 0 for none from frame generation
 
 BASE_CONFIG = {
     "General": {"show_fps_counter": True},
@@ -570,6 +571,7 @@ def explain_no_memory(needed, seconds, free, programs):
 FRAME_GENERATION = ROOT / ("framegen" if INSTALLED else "build/framegen")
 FRAME_GENERATION_LAYER = "VK_LAYER_PS4RUNTIME_frame_generation"
 FRAME_GENERATION_LOG = "frame-generation.txt"
+FRAME_GENERATION_SWITCH = "frame-generation-switch.txt"  # 0 stops the extra frames while a game runs
 GENERATED = re.compile(r"([\d.]+) frames a second from the game, ([\d.]+) shown, (\d+) made, ([\d.]+) ms each, "
                        r"(\d+) new scenes, in ([\d.]+) s")
 
@@ -610,7 +612,8 @@ def frame_generation(work, wanted):
 
     with environment(dict(VK_LAYER_PATH=together("VK_LAYER_PATH", str(FRAME_GENERATION)),
                           VK_INSTANCE_LAYERS=together("VK_INSTANCE_LAYERS", FRAME_GENERATION_LAYER),
-                          PS4_RUNTIME_FRAMEGEN_LOG=str(log))):
+                          PS4_RUNTIME_FRAMEGEN_LOG=str(log),
+                          PS4_RUNTIME_FRAMEGEN_SWITCH=str(work / FRAME_GENERATION_SWITCH))):
         yield
 
 
@@ -686,6 +689,105 @@ def summarize_gpu(path):
                 highest_temperature_c=round(max(heat)))
 
 
+CPU_LOG = "cpu.csv"
+# The first is the speed now against the processor's rated speed, which the last one gives in MHz. The PS5
+# engine keeps the core of logical processors 2 and 3 for its busiest thread.
+CPU_COUNTERS = (r"\Processor Information(_Total)\% Processor Performance", r"\Processor Information(0,2)\% Processor Performance",
+                r"\Processor Information(_Total)\% Processor Time", r"\Processor Information(_Total)\% Performance Limit",
+                r"\Processor Information(_Total)\Processor Frequency")
+# Without a mode of its own Windows follows the power plan, such as High performance, which hides the modes.
+POWER_MODES = {"00000000": "as the power plan", "961cc777": "best power efficiency", "3af9b8d9": "better performance",
+               "ded574b5": "best performance"}
+
+
+def processor_counters():
+    """A function that reads CPU_COUNTERS from Windows, or None."""
+    if sys.platform != "win32":
+        return None
+
+    class Value(ctypes.Structure):
+        _fields_ = [("status", ctypes.c_ulong), ("number", ctypes.c_double)]
+
+    library, query, counters = ctypes.WinDLL("pdh"), ctypes.c_void_p(), []
+    if library.PdhOpenQueryW(None, ctypes.c_void_p(), ctypes.byref(query)):
+        return None
+    for name in CPU_COUNTERS:
+        counter = ctypes.c_void_p()
+        if library.PdhAddEnglishCounterW(query, name, ctypes.c_void_p(), ctypes.byref(counter)):
+            return None
+        counters.append(counter)
+    library.PdhCollectQueryData(query)
+
+    def read():
+        library.PdhCollectQueryData(query)
+        numbers = []
+        for counter in counters:
+            value = Value()
+            # A number with fractions, also above 100: a processor often runs faster than its rated speed.
+            if library.PdhGetFormattedCounterValue(counter, 0x8200, None, ctypes.byref(value)):
+                return None
+            numbers.append(value.number)
+        return numbers
+
+    return read
+
+
+def power():
+    """Whether the PC is plugged in, and the power mode from Windows' settings."""
+    if sys.platform != "win32":
+        return None
+    status, mode = (ctypes.c_ubyte * 12)(), (ctypes.c_ulong * 4)()
+    plugged_in = bool(ctypes.windll.kernel32.GetSystemPowerStatus(status)) and status[0] == 1
+    try:
+        failed = ctypes.WinDLL("powrprof").PowerGetEffectiveOverlayScheme(mode)
+    except (OSError, AttributeError):
+        failed = True
+    return dict(plugged_in=plugged_in, mode=None if failed else POWER_MODES.get(f"{mode[0]:08x}", f"{mode[0]:08x}"))
+
+
+@contextlib.contextmanager
+def record_cpu(path, counters=processor_counters, every=2):
+    """Sample the processor's speed while the game runs: a hot laptop lowers it."""
+    path.unlink(missing_ok=True)
+    try:
+        read = counters()
+    except (OSError, AttributeError):
+        read = None  # The game matters more than the figures.
+    if read is None:
+        yield
+        return
+    stop = threading.Event()
+
+    def sample():
+        with path.open("w", encoding="ascii") as output:
+            while not stop.wait(every):
+                numbers = read()
+                if numbers:
+                    output.write(",".join(f"{number:.1f}" for number in numbers) + "\n")
+                    output.flush()
+
+    thread = threading.Thread(target=sample, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+
+
+def summarize_cpu(path):
+    rows = [[float(value) for value in line.split(",")] for line in
+            (path.read_text(encoding="ascii").splitlines() if path.is_file() else ())]
+    if not rows:
+        return None
+    speed, core, busy, limit, rated = zip(*rows)
+    clocks, core_clocks = ([share * mhz / 100 for share, mhz in zip(shares, rated)] for shares in (speed, core))
+    return dict(samples=len(rows), rated_mhz=round(rated[0]), average_clock_mhz=round(statistics.mean(clocks)),
+                lowest_clock_mhz=round(min(clocks)), engine_core_average_clock_mhz=round(statistics.mean(core_clocks)),
+                engine_core_lowest_clock_mhz=round(min(core_clocks)), average_percent=round(statistics.mean(busy)),
+                lowest_limit_percent=round(min(limit)))
+
+
 def keep_log(log):
     """Runs that end at once must not push out the log of the last long one."""
     if log.exists():
@@ -754,31 +856,41 @@ def ps5_frames(path):
 def ps5_speed_test(work, settings):
     """Between every two ways the usual settings run, so each way is compared with what is next to it."""
     test = json.loads((work / PS5_SPEED_TEST).read_text(encoding="utf-8")) if (work / PS5_SPEED_TEST).is_file() else {}
-    if not test.get("ways"):
-        yield {}
-        return
-    ways, stop = list(test["ways"].values()), threading.Event()
+    ways, always, stop = list(test.get("ways", {}).values()), test.get("always", {}), threading.Event()
     names = sorted({name for way in ways for name in way})
-    if not all(re.fullmatch(r"KYTY_[A-Z0-9_]+", name) for name in names):
-        raise PlayError(f"{PS5_SPEED_TEST} may only hold KYTY_ settings.")
+    if not all(re.fullmatch(r"KYTY_[A-Z0-9_]+", name) for name in [*names, *always] if name != EXTRA_FRAMES):
+        raise PlayError(f"{PS5_SPEED_TEST} may only hold KYTY_ settings and {EXTRA_FRAMES}.")
+    (work / FRAME_GENERATION_SWITCH).write_text("1", encoding="ascii")
+    if not ways:
+        yield always
+        return
+    settings = {**settings, **always}
 
-    def write(number):
-        way = ways[number // 2 % len(ways)] if number % 2 else {}
-        lines = [f"{name}={way.get(name, settings.get(name) or '')}" for name in names]
+    def write(number, way=None):
+        if way is None:
+            way = ways[number // 2 % len(ways)] if number % 2 else {}
+        lines = [f"{name}={way.get(name, settings.get(name) or '')}" for name in names if name != EXTRA_FRAMES]
         with contextlib.suppress(OSError):  # The engine may be reading it; the next turn comes soon.
+            (work / FRAME_GENERATION_SWITCH).write_text(way.get(EXTRA_FRAMES, "1"), encoding="ascii")
+        with contextlib.suppress(OSError):
             (work / PS5_LIVE).write_text("\n".join([*lines, f"KYTY_LIVE_SEQ={number}", ""]), encoding="ascii")
 
     def turns():
-        number = 0
+        number, began = 0, time.monotonic()
+        if stop.wait(test.get("after", 0)):
+            return
         while not stop.wait(test["seconds"]):
             number += 1
+            if "until" in test and time.monotonic() - began > test["until"]:
+                write(number, test["ways"][test["last"]] if "last" in test else {})
+                return
             write(number)
 
     write(0)
     thread = threading.Thread(target=turns, daemon=True)
     thread.start()
     try:
-        yield dict(KYTY_LIVE_FILE=str(work / PS5_LIVE))
+        yield {**always, "KYTY_LIVE_FILE": str(work / PS5_LIVE)}
     finally:
         stop.set()
         thread.join()
@@ -898,6 +1010,13 @@ def ps5_settings(engine, title_id, work):
     return {**inherited, **settings}
 
 
+def game_changes(path):
+    """The game's own engine settings, and which changes start switched off: a bit for each, the first is 1."""
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    off = sum(1 << number for number, mod in enumerate(plan["mods"]) if mod.get("start") == "off")
+    return {**plan.get("settings", {}), "KYTY_GAME_MODS_OFF": str(off)}
+
+
 def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.run, extra_frames=False):
     """One persistent folder per title: KytyPS5 keeps saves and shaders in its working folder."""
     work = state / game["title_id"]
@@ -911,22 +1030,25 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
         command.append("--fullscreen")
     if fps:
         command += ["--vblank-frequency", str(fps)]
-    patches = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json"
+    patches, changes = PS5_PATCHES / f"{game['title_id']}-{game['version']}.json", {}
     if patches.is_file() and small_card():
         command += ["--game-patch", str(patches)]
+        changes = game_changes(patches)
     command += ["--game", game["folder"]]
     started, began = datetime.now(timezone.utc).isoformat(), time.monotonic()
     for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):
         (work / name).unlink(missing_ok=True)
-    settings, free = ps5_settings(engine, game["title_id"], work), memory()
-    with record_gpu(work / GPU_LOG), ps5_speed_test(work, settings) as live, environment({**settings, **live}), \
-            frame_generation(work, extra_frames), log.open("wb") as output:
+    settings, free = {**changes, **ps5_settings(engine, game["title_id"], work)}, memory()
+    with record_gpu(work / GPU_LOG), record_cpu(work / CPU_LOG), ps5_speed_test(work, settings) as live, \
+            environment({**settings, **live}), frame_generation(work, extra_frames), log.open("wb") as output:
         code = runner(command, cwd=work, stdout=output, stderr=subprocess.STDOUT).returncode
     report = dict(schema_version=1, game=game, engine=str(engine), profile="ps5", command=command, started_at=started,
-                  build=ps5_build(), memory_before=free, settings={k: v for k, v in settings.items() if v is not None},
+                  build=ps5_build(), memory_before=free,
+                  settings={k: v for k, v in {**settings, **live}.items() if v is not None},
                   frame_generation=summarize_frame_generation(work, extra_frames),
                   seconds=round(time.monotonic() - began, 1), exit_code=code & 0xFFFFFFFF,
-                  crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG), speed_test=summarize_speed_test(work, log),
+                  crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG), cpu=summarize_cpu(work / CPU_LOG),
+                  power=power(), speed_test=summarize_speed_test(work, log),
                   **summarize_ps5(log))
     return finish(work, report)
 

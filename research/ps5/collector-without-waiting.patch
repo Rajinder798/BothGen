@@ -1,0 +1,87 @@
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+index 8480f309..e20a0aab 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -378,6 +378,13 @@ Live::Switch g_readback_side_writes("KYTY_READBACK_SIDE_WRITES", Live::ParseDefa
+ // KYTY_FAULT_PAGE_LIFT (live, default off; =1 on): see BufferCache::TryLiftFaultPages.
+ Live::Switch g_fault_page_lift("KYTY_FAULT_PAGE_LIFT", Live::ParseDefaultOff);
+ 
++// KYTY_GC_NO_WAIT (live, default on; 0 = off): the buffer collectors leave a buffer alone while a side
++// readback of its pages is pending, and look at it again at the next collection. Without it every
++// collection first completes all pending readbacks, so the command processor waits for the GPU about
++// eight times a frame, also when nothing is old enough to free: 22% of its time in Astro Bot's Sky
++// Garden on a 4 GB card, whose usage stays above the collectors' mark.
++Live::Switch g_gc_no_wait("KYTY_GC_NO_WAIT", Live::ParseDefaultOn);
++
+ // KYTY_ASYNC_DRAIN counts (BufferCache::AsyncDrainEnabled).
+ namespace {
+ struct AsyncDrainStats {
+@@ -3492,6 +3499,11 @@ bool BufferCache::OverlapsPendingSideReadback(uint64_t begin, uint64_t end) cons
+ 	                   });
+ }
+ 
++bool BufferCache::ReadbackPendingOnPagesOf(const Buffer& buffer) const {
++	return OverlapsPendingSideReadback(Common::AlignDown(buffer.CpuAddress(), TRACKER_PAGE_SIZE),
++	                                   Common::AlignUp(buffer.CpuAddress() + buffer.Size(), TRACKER_PAGE_SIZE));
++}
++
+ uint32_t BufferCache::CompleteSideReadbacks(uint64_t vaddr, uint64_t size) {
+ 	if (m_side == nullptr || m_side->pending_count.load(std::memory_order_acquire) == 0 ||
+ 	    !GuestRange {vaddr, size}.Valid()) {
+@@ -6613,12 +6625,18 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
+ 		return;
+ 	}
+ 	// As the collector below: settle pending side readbacks before the ownership checks.
+-	CompleteAllSideReadbacks();
++	const bool settled = !g_gc_no_wait.On();
++	if (settled) {
++		CompleteAllSideReadbacks();
++	}
+ 	for (const auto id: candidates) {
+ 		if (IsBufferInvalid(id)) {
+ 			continue;
+ 		}
+ 		auto& buffer = m_slot_buffers[id];
++		if (!settled && ReadbackPendingOnPagesOf(buffer)) {
++			continue;
++		}
+ 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
+ 		                                           buffer.Size(), "idle retirement");
+ 		if (m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size())) {
+@@ -6683,8 +6701,12 @@ void BufferCache::RunGarbageCollector() {
+ 		return;
+ 	}
+ 	// Pending side readbacks keep tracker pages GPU-owned without exact dirty bytes; settle
+-	// them so the ownership checks and downloads below see a consistent state.
+-	CompleteAllSideReadbacks();
++	// them so the ownership checks and downloads below see a consistent state, or pass over the
++	// buffers on those pages.
++	const bool settled = !g_gc_no_wait.On();
++	if (settled) {
++		CompleteAllSideReadbacks();
++	}
+ 
+ 	const bool     aggressive = m_total_used_memory >= critical;
+ 	const uint64_t age        = std::min<uint64_t>(aggressive ? 80 : 160, tick);
+@@ -6701,6 +6723,9 @@ void BufferCache::RunGarbageCollector() {
+ 		if (KeptOutOfCollection(buffer.Size())) {
+ 			return false;
+ 		}
++		if (!settled && ReadbackPendingOnPagesOf(buffer)) {
++			return false;
++		}
+ 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
+ 		                                           buffer.Size(), "garbage collection");
+ 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.h b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+index cdffa030..e3dd3cdf 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.h
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+@@ -1094,6 +1094,7 @@ private:
+ 	// Returns true when this call published the readback (false: it was already done).
+ 	bool CompleteSideReadback(SideReadback& readback);
+ 	[[nodiscard]] bool OverlapsPendingSideReadback(uint64_t begin, uint64_t end) const;
++	[[nodiscard]] bool ReadbackPendingOnPagesOf(const Buffer& buffer) const;
+ 	// Every GPU-side write of cached buffer contents for a guest range (GPU thread).
+ 	void NoteBufferContentWrite(uint64_t vaddr, uint64_t size);
+ 

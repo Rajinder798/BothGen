@@ -16,7 +16,8 @@ In the app: **Settings**, **Frame generation**. It is kept per game. From a term
 - It adds a delay of about half a frame of the game plus the time to make a frame, about 10 ms at
   60 FPS. Without it, 120 FPS from the game itself is better where the PC can hold it.
 - Around fast things, and at the screen's edges, a made frame can be wrong for a moment. No frame
-  is made across a cut to another scene, or when the game stops for more than 70 ms.
+  is made across a cut to another scene, or when the game stops: for
+  more than 70 ms at 40 FPS and above, and up to 130 ms in a slower game.
 
 ## How it works
 
@@ -25,8 +26,9 @@ graphics driver when the environment variables `VK_LAYER_PATH` and `VK_INSTANCE_
 `tools/play_game.py` sets them for the engine it starts and for nothing else.
 
 - `layer.cpp` gives the engine images of its own instead of the display's. A thread of the layer
-  takes each finished frame, makes the one between it and the last, shows that at once and shows
-  the real one half a frame later. It works on a second queue of the graphics card if there is one.
+  takes each finished frame, makes the one between it and the last, shows that and shows the real
+  one half a frame later. Frames are made on a queue of their own and shown on another, if the
+  graphics card has them, so the next one is made while the last still waits for its time.
 - `generator.cpp` and `shaders/` make the frame. The motion is found between small versions of both
   frames first and refined up to half size, in blocks of 8 pixels, seen from the middle of the two
   frames. Every pixel then blends the motions around it, and standing still, by how well each fits
@@ -61,6 +63,25 @@ was 54% busy. The layer worked on a queue of its own.
   as others. At a display setting of 120 Hz each stays equally long. Whether this can be seen is
   not known.
 
+## First run with the PS5 engine, 30 December 2026
+
+Astro Bot in a window, 971 seconds, closed normally: 29.9 FPS from the game on average, twice that shown, 29,065 frames
+made. In the first level 16 to 25 FPS became 32 to 50. A frame took 6 to 12 ms to make while the graphics card was
+95% busy. The game itself may be slower for it; that is the next thing to measure. For this a file named by
+`PS4_RUNTIME_FRAMEGEN_SWITCH` can stop the extra frames while a game runs: it holds 0 or 1.
+
+## It held the game back, found on 30 December 2026
+
+Until then the thread did one thing after the other: make a frame, show it, wait half a frame, show the real one. The game
+had to wait for that thread, so it could not be faster than half of what these took: about 31 to 36 FPS in Astro
+Bot, where a frame took 12 to 15 ms to make. The snow level ran at 26 to 32. Now making and showing overlap.
+
+Measured with the real layer on a software driver, with the time of the graphics card and its second queue simulated:
+a game that needs 28 ms a frame ran at 31.6 FPS before and at 35.6 now, which is all it can do; one that needs 22 ms at
+40.9 and 45.2. The time between two shown frames varied by 1.3 ms before and 0.3 now, with a game of even speed, and by 3.3 and
+4.1 ms with an uneven one. On the owner's PC, in Astro Bot, the title screen then ran at 58 FPS
+with 12 to 14 ms for an extra frame, and in the levels it made no clear difference to the game's frame rate whether they were on.
+
 ## Checked before that run
 
 On Linux with a software graphics driver, 29 December 2026:
@@ -77,5 +98,6 @@ On Linux with a software graphics driver, 29 December 2026:
 - The Windows library was run by a Windows program under Wine, with the official Vulkan loader and
   through the launcher's own code.
 
-Not tested: full screen, how even the frames look on a real display, and the PS5 engine. That engine shows its picture with
-the same calls and formats, judged from its source; it has not run with the layer.
+Not tested: full screen, and how even the frames look on a real display. The PS5 engine shows its picture with
+the same calls and formats, and its changes to sparse memory go through the layer's lock. In a slow game the engine's own lock is held while a frame waits its turn, so uneven frames
+may cost speed there.

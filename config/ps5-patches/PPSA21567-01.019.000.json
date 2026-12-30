@@ -3,65 +3,68 @@
   "id": "PPSA21567",
   "version": "01.019.000",
   "process": "eboot.bin",
+  "settings": {
+    "KYTY_PRESENT_READY_FLIPS": "1"
+  },
   "mods": [
     {
-      "name": "Lowest picture size 1280x720",
-      "note": "The game lowers its picture to 1920x1080 at most when the graphics card is slow. This makes that lowest step 1280x720.",
+      "name": "Lowest picture size 1024x576",
+      "note": "The game lowers its picture to 1920x1080 at most when the graphics card is slow. This makes that lowest step 1024x576.",
       "memory": [
         {
           "offset": "84849C0",
           "off": "3804000058050000580500005007000070080000800700008009000080090000000D0000000F0000",
-          "on": "D002000058050000580500005007000070080000000500008009000080090000000D0000000F0000"
+          "on": "4002000058050000580500005007000070080000000400008009000080090000000D0000000F0000"
         },
         {
           "offset": "8714550",
           "off": "800700008009000080090000000D0000000F00003804000058050000580500005007000070080000",
-          "on": "000500008009000080090000000D0000000F0000D002000058050000580500005007000070080000"
+          "on": "000400008009000080090000000D0000000F00004002000058050000580500005007000070080000"
         },
         {
           "offset": "8714578",
           "off": "0000F04400001845000018450000504500007045",
-          "on": "0000A04400001845000018450000504500007045"
+          "on": "0000804400001845000018450000504500007045"
         },
         {
           "offset": "8714FE8",
           "off": "800780098009000D000F38045805580550077008",
-          "on": "000580098009000D000FD0025805580550077008"
+          "on": "000480098009000D000F40025805580550077008"
         },
         {
           "offset": "87EDB8C",
           "off": "4400000056000000560000007500000087000000780000009800000098000000D0000000F0000000",
-          "on": "2D00000056000000560000007500000087000000500000009800000098000000D0000000F0000000"
+          "on": "2400000056000000560000007500000087000000400000009800000098000000D0000000F0000000"
         },
         {
           "offset": "87EDE08",
           "off": "0000F04400001845000018450000504500007045",
-          "on": "0000A04400001845000018450000504500007045"
+          "on": "0000804400001845000018450000504500007045"
         },
         {
           "offset": "87F1E80",
           "off": "800700008009000080090000000D0000000F00003804000058050000580500005007000070080000",
-          "on": "000500008009000080090000000D0000000F0000D002000058050000580500005007000070080000"
+          "on": "000400008009000080090000000D0000000F00004002000058050000580500005007000070080000"
         },
         {
           "offset": "87F1EA8",
           "off": "0000F04400001845000018450000504500007045",
-          "on": "0000A04400001845000018450000504500007045"
+          "on": "0000804400001845000018450000504500007045"
         },
         {
           "offset": "739F2ED",
           "off": "C70780070000C70638040000",
-          "on": "C70700050000C706D0020000"
+          "on": "C70700040000C70640020000"
         },
         {
           "offset": "740668D",
           "off": "C70780070000C70638040000",
-          "on": "C70700050000C706D0020000"
+          "on": "C70700040000C70640020000"
         },
         {
           "offset": "7406728",
           "off": "C70780070000C70638040000",
-          "on": "C70700050000C706D0020000"
+          "on": "C70700040000C70640020000"
         }
       ]
     },
@@ -73,6 +76,78 @@
           "offset": "8491550",
           "off": "0700000007000000040000000400000006000000",
           "on": "0E0000000E00000008000000080000000C000000"
+        }
+      ]
+    },
+    {
+      "name": "No shadows from very small things",
+      "note": "The game can leave out a shadow narrower than so many pixels of the shadow map (ShadowRatioCullingPixelCount). The level's value is replaced by 16 of the map's 2048.",
+      "memory": [
+        {
+          "offset": "7345BD9",
+          "off": "418B9570D40100",
+          "on": "BA100000006690"
+        }
+      ]
+    },
+    {
+      "name": "At most two shadow layers",
+      "start": "off",
+      "note": "The sun's shadow is drawn in 2 to 4 layers for near and far (DirShadowCascadeCap). This stops at 2.",
+      "memory": [
+        {
+          "offset": "7345BA2",
+          "off": "BA04000000",
+          "on": "BA02000000"
+        },
+        {
+          "offset": "7345BA7",
+          "off": "83FB04",
+          "on": "83FB02"
+        }
+      ]
+    },
+    {
+      "name": "Models as detailed as 1280x720 can show",
+      "note": "The game picks a simpler model when a thing is small on the screen. Leaving out one doubling halves the size it works with, so the simpler ones come at half the distance.",
+      "memory": [
+        {
+          "offset": "734B503",
+          "off": "C5FA58C0",
+          "on": "0F1F4000"
+        }
+      ]
+    },
+    {
+      "name": "Small effects fade out sooner",
+      "note": "The game fades out effects that are very small on the screen. Leaving out one doubling halves the size it works with, so that begins at half the distance.",
+      "memory": [
+        {
+          "offset": "74A873C",
+          "off": "C5F258C9",
+          "on": "0F1F4000"
+        }
+      ]
+    },
+    {
+      "name": "Code for the game's clock",
+      "note": "Unused space behind the game's program. research/ps5/astro-bot-clock.s is the source.",
+      "memory": [
+        {
+          "offset": "74BE000",
+          "off": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "on": "488B83D00100004889C148870DEF0F000083BBAC0000003C755E4829C8B9C3A200004839C8480F47C1B91A410000483D5C440000480F42C1488B151120B3014829D048C1F8024801D0C5FB100557E4E8004839C87615C5F057C9C4E1F32AC8C5FB100521E6E800C5FB5EC14883EC08E84C54B4F84883C408C5FA1005C81FB301C3"
+        }
+      ]
+    },
+    {
+      "name": "Game speed follows real time",
+      "note": "The game moves on by 1/60 of a second with every picture, so below 60 FPS everything runs slower. With this a step is as long as the last pictures took, at most 1/24 of a second: full speed down to 24 FPS and five sixths instead of one third at 20.",
+      "memory": [
+        {
+          "offset": "2A3932",
+          "off": "E819FCD5FF",
+          "on": "E8C9A62107"
         }
       ]
     }

@@ -324,23 +324,83 @@ class PlayGameTests(unittest.TestCase):
                          {"fast": (100.0, 50.0), "slow": (-50.0, 50.0)})
         self.assertEqual(result["slow"]["engine_thread_busy_percent"], 50)
 
+    def test_ps5_speed_test_can_wait_and_set_things_for_the_whole_run(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        test, seen = dict(after=60, seconds=0.01, always={"KYTY_A": "3", "KYTY_C": "1"}), []
+
+        def runner(command, cwd, **output):
+            time.sleep(0.1)
+            live = os.environ.get("KYTY_LIVE_FILE")
+            seen.append((os.environ["KYTY_A"], os.environ["KYTY_C"], live and Path(live).read_text().split()))
+            return SimpleNamespace(returncode=0)
+
+        for ways in ({}, {"fast": {"KYTY_A": "2"}}):
+            (work / "ps5-speed-test.json").write_text(json.dumps({**test, "ways": ways}))
+            _, report = play_game.play_ps5(game, self.engine, self.state, runner=runner)
+            self.assertEqual(report["settings"]["KYTY_C"], "1")
+        self.assertEqual(seen, [("3", "1", None), ("3", "1", ["KYTY_A=3", "KYTY_LIVE_SEQ=0"])])
+        self.assertNotIn("KYTY_A", os.environ)
+        (work / "ps5-speed-test.json").write_text(json.dumps(dict(always={"PATH": "x"})))
+        with self.assertRaises(play_game.PlayError):
+            play_game.play_ps5(game, self.engine, self.state, runner=runner)
+
+    def test_ps5_speed_test_can_end_with_one_way(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        test = dict(seconds=0.01, until=0.1, last="best", ways={"fast": {"KYTY_A": "2"}, "best": {"KYTY_A": "9"}})
+        (work / "ps5-speed-test.json").write_text(json.dumps(test))
+        seen = []
+
+        def runner(command, cwd, **output):
+            time.sleep(0.5)
+            for _ in range(2):  # It stays after the turns are over.
+                seen.append(Path(os.environ["KYTY_LIVE_FILE"]).read_text().split())
+                time.sleep(0.1)
+            return SimpleNamespace(returncode=0)
+
+        play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][0], "KYTY_A=9")
+
+    def test_ps5_speed_test_can_switch_the_extra_frames(self):
+        game, work = play_game.inspect_game(self.ps5_game()), self.state / "PPSA00000"
+        work.mkdir(parents=True)
+        (work / "ps5-speed-test.json").write_text(json.dumps(dict(seconds=0.05, ways={"none": {"EXTRA_FRAMES": "0"}})))
+        seen = []
+
+        def runner(command, cwd, **output):
+            until = time.monotonic() + 5
+            while len(seen) < 3 and time.monotonic() < until:
+                switch = (cwd / "frame-generation-switch.txt").read_text()
+                if switch and switch not in seen[-1:]:
+                    seen.append(switch)
+            self.assertNotIn("EXTRA_FRAMES", Path(os.environ["KYTY_LIVE_FILE"]).read_text())
+            return SimpleNamespace(returncode=0)
+
+        play_game.play_ps5(game, self.engine, self.state, runner=runner)
+        self.assertEqual(seen, ["1", "0", "1"])
+
     def test_ps5_patches_are_for_one_version_and_small_cards(self):
         game, seen = play_game.inspect_game(self.ps5_game()), []
 
         def runner(command, cwd, **output):
-            seen.append("--game-patch" in command)
+            seen.append(("--game-patch" in command, os.environ.get("KYTY_GAME_MODS_OFF"),
+                         os.environ.get("KYTY_OF_THE_GAME")))
             return SimpleNamespace(returncode=0)
 
         patches = self.root / "patches"
         patches.mkdir()
-        (patches / "PPSA00000-01.000.000.json").write_text("{}")
+        mods = [{}, dict(start="off"), {}, dict(start="off")]
+        (patches / "PPSA00000-01.000.000.json").write_text(json.dumps(dict(settings=dict(KYTY_OF_THE_GAME="1"), mods=mods)))
         with mock.patch.object(play_game, "PS5_PATCHES", patches), \
                 mock.patch.object(play_game, "graphics_memory_mb", return_value=4096) as card:
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
             play_game.play_ps5({**game, "version": "01.001.000"}, self.engine, self.state, runner=runner)
             card.return_value = 8192
             play_game.play_ps5(game, self.engine, self.state, runner=runner)
-        self.assertEqual(seen, [True, False, False])
+        # The second and the fourth change wait for a test; the engine's switch has a bit for each.
+        self.assertEqual(seen, [(True, "10", "1"), (False, None, None), (False, None, None)])
         for path in play_game.PS5_PATCHES.glob("*.json"):
             plan = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(path.stem, f"{plan['id']}-{plan['version']}")
@@ -349,6 +409,15 @@ class PlayGameTests(unittest.TestCase):
                 self.assertEqual(len(off), len(on))
                 self.assertNotEqual(off, on)
                 self.assertGreater(int(change["offset"], 16), 0)
+
+    def test_astro_bot_calls_the_clock_code_that_is_there(self):
+        plan = json.loads((play_game.PS5_PATCHES / "PPSA21567-01.019.000.json").read_text(encoding="utf-8"))
+        code, call = (mod["memory"][0] for mod in plan["mods"][-2:])
+        site, jump, body = int(call["offset"], 16), bytes.fromhex(call["on"]), bytes.fromhex(code["on"])
+        self.assertEqual((jump[0], site + 5 + int.from_bytes(jump[1:], "little", signed=True)), (0xE8, int(code["offset"], 16)))
+        # Only the call's address changes, inside one aligned 8-byte word, so it can be switched while the game runs.
+        self.assertEqual((site + 1) // 8, (site + 4) // 8)
+        self.assertEqual((body[-1], set(bytes.fromhex(code["off"]))), (0xC3, {0}))
 
     def test_frame_generation_reaches_both_engines_and_nothing_else(self):
         layer = self.root / "framegen"
@@ -458,6 +527,19 @@ class PlayGameTests(unittest.TestCase):
         with play_game.record_gpu(path, [str(self.root / "missing-tool")]):
             pass  # A tool that cannot start must not stop the game.
         self.assertIsNone(play_game.summarize_gpu(path))
+
+    def test_processor_speed_is_sampled_while_the_game_runs(self):
+        path, rows = self.root / "cpu.csv", [[100.0, 90.0, 50.0, 100.0, 2688.0], None, [150.0, 60.0, 70.0, 80.0, 2688.0]]
+        with play_game.record_cpu(path, lambda: lambda: rows.pop(0) if rows else None, every=0.01):
+            deadline = time.monotonic() + 10
+            while rows and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(play_game.summarize_cpu(path), dict(
+            samples=2, rated_mhz=2688, average_clock_mhz=3360, lowest_clock_mhz=2688, engine_core_average_clock_mhz=2016,
+            engine_core_lowest_clock_mhz=1613, average_percent=60, lowest_limit_percent=80))
+        with play_game.record_cpu(path, lambda: None):
+            pass  # Without the counters the game still starts, and an old file is not taken for new.
+        self.assertIsNone(play_game.summarize_cpu(path))
 
     def test_report_totals_the_logged_frame_rate(self):
         log = self.root / "log.txt"

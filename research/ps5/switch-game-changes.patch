@@ -1,0 +1,202 @@
+diff --git a/src/loader/gamePatch.cpp b/src/loader/gamePatch.cpp
+index 64d4fc11..fae40f99 100644
+--- a/src/loader/gamePatch.cpp
++++ b/src/loader/gamePatch.cpp
+@@ -1,12 +1,14 @@
+ #include "loader/gamePatch.h"
+ 
+ #include "common/assert.h"
++#include "common/liveSwitch.h"
+ #include "common/logging/log.h"
+ #include "common/stringUtils.h"
+ #include "common/virtualMemory.h"
+ #include "kernel/memory.h"
+ #include "loader/elf.h"
+ #include "loader/gamePatchFilter.h"
++#include "loader/gamePatchLive.h"
+ #include "loader/runtimeLinker.h"
+ #include "loader/systemContent.h"
+ 
+@@ -32,6 +34,7 @@ struct Write {
+ 	uint64_t             target_address = 0;
+ 	std::vector<uint8_t> off;
+ 	std::vector<uint8_t> on;
++	size_t               mod = 0; // index in Plan::mod_names
+ };
+ 
+ struct Plan {
+@@ -48,6 +51,39 @@ using Json = nlohmann::json;
+ std::unique_ptr<Plan> g_pending_plan;
+ std::vector<uint64_t> g_applied_cave_pages;
+ 
++struct LiveMod {
++	std::string            name;
++	std::vector<LiveWrite> writes;
++	bool                   switchable = true;
++	bool                   on         = true;
++};
++
++std::vector<LiveMod> g_live_mods; // filled before the game runs
++
++// KYTY_GAME_MODS_OFF=<n> (live, default 0): the applied mods of the --game-patch file that are off,
++// one bit each (1 the first mod, 2 the second, 4 the third ...). Only a mod whose writes each change
++// one aligned 8-byte word of the program's code can be switched; the others stay on.
++void         SwitchMods(int64_t off);
++Live::Switch g_mods_off(
++    "KYTY_GAME_MODS_OFF",
++    [](const char* value) -> int64_t { return value != nullptr ? std::strtoll(value, nullptr, 0) : 0; },
++    [](int64_t /*previous*/, int64_t value) { SwitchMods(value); });
++
++void SwitchMods(int64_t off) {
++	for (size_t index = 0; index < g_live_mods.size() && index < 63; index++) {
++		auto&      mod = g_live_mods[index];
++		const bool on  = ((off >> index) & 1) == 0;
++		if (!mod.switchable || on == mod.on) {
++			continue;
++		}
++		for (const auto& write: mod.writes) {
++			write.Set(on);
++			(void)Common::VirtualMemory::FlushInstructionCache(write.address, sizeof(uint64_t));
++		}
++		mod.on = on;
++	}
++}
++
+ bool Fail(std::string* error, std::string message) {
+ 	*error = std::move(message);
+ 	return false;
+@@ -128,6 +164,7 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
+ 			    write.off.size() != write.on.size()) {
+ 				return Fail(error, "invalid mod memory bytes");
+ 			}
++			write.mod = plan->mod_names.size() - 1;
+ 			plan->writes.push_back(std::move(write));
+ 		}
+ 	}
+@@ -280,6 +317,41 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
+ 	return true;
+ }
+ 
++bool IsCode(const Program& program, uint64_t address, size_t size) {
++	const auto* ehdr = program.elf->GetEhdr();
++	const auto* phdr = program.elf->GetPhdr();
++	for (Elf64_Half index = 0; index < ehdr->e_phnum; index++) {
++		const auto begin = program.base_vaddr + phdr[index].p_vaddr;
++		if (phdr[index].p_type == PT_LOAD && (phdr[index].p_flags & PF_X) != 0 && address >= begin &&
++		    address + size <= begin + phdr[index].p_filesz) {
++			return true;
++		}
++	}
++	return false;
++}
++
++void PrepareLiveMods(const Plan& plan, const Program& program) {
++	g_live_mods.clear();
++	for (const auto& name: plan.mod_names) {
++		g_live_mods.push_back({name, {}});
++	}
++	for (const auto& write: plan.writes) {
++		auto&      mod  = g_live_mods[write.mod];
++		const auto live = LiveWrite::Make(write.target_address, write.off, write.on);
++		if (live.has_value() && IsCode(program, write.target_address, write.on.size())) {
++			mod.writes.push_back(*live);
++		} else {
++			mod.switchable = false;
++		}
++	}
++	SwitchMods(g_mods_off.Get());
++	for (size_t index = 0; index < g_live_mods.size(); index++) {
++		const auto& mod = g_live_mods[index];
++		::printf("Game cheat %zu (KYTY_GAME_MODS_OFF bit %llu): %s, %s: %s\n", index + 1, 1ull << index,
++		         mod.on ? "on" : "off", mod.switchable ? "can be switched" : "fixed", mod.name.c_str());
++	}
++}
++
+ } // namespace
+ 
+ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
+@@ -329,6 +401,7 @@ bool ApplyPending(Program* program) {
+ 	for (const auto& name: g_pending_plan->mod_names) {
+ 		::printf("Successfully applied cheat: %s\n", name.c_str());
+ 	}
++	PrepareLiveMods(*g_pending_plan, *program);
+ 	g_applied_cave_pages = std::move(g_pending_plan->cave_pages);
+ 	g_pending_plan.reset();
+ 	return true;
+@@ -383,6 +456,7 @@ void Clear() {
+ 		ReleaseCaves(&g_pending_plan->cave_pages);
+ 	}
+ 	g_pending_plan.reset();
++	g_live_mods.clear();
+ 	ReleaseCaves(&g_applied_cave_pages);
+ }
+ 
+diff --git a/src/loader/gamePatchLive.h b/src/loader/gamePatchLive.h
+new file mode 100644
+index 00000000..d22ad613
+--- /dev/null
++++ b/src/loader/gamePatchLive.h
+@@ -0,0 +1,63 @@
++#ifndef KYTY_LOADER_GAME_PATCH_LIVE_H_
++#define KYTY_LOADER_GAME_PATCH_LIVE_H_
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <optional>
++#include <vector>
++
++namespace Loader::GamePatch {
++
++// One write of a mod that can be switched while the game runs: the bytes that differ lie in one
++// aligned 8-byte word, which is replaced in one atomic store, so a thread that runs the code sees the
++// old bytes or the new ones.
++struct LiveWrite {
++	uint64_t address = 0; // of the word
++	uint64_t mask    = 0;
++	uint64_t off     = 0;
++	uint64_t on      = 0;
++
++	// nullopt: the bytes that differ are in more than one word.
++	[[nodiscard]] static std::optional<LiveWrite> Make(uint64_t target, const std::vector<uint8_t>& off,
++	                                                   const std::vector<uint8_t>& on) {
++		LiveWrite write;
++		uint8_t   mask_bytes[8] {};
++		uint8_t   off_bytes[8] {};
++		uint8_t   on_bytes[8] {};
++		for (size_t i = 0; i < off.size(); i++) {
++			if (off[i] == on[i]) {
++				continue;
++			}
++			const uint64_t address = target + i;
++			const uint64_t word    = address & ~uint64_t {7};
++			if (write.address != 0 && write.address != word) {
++				return std::nullopt;
++			}
++			write.address           = word;
++			mask_bytes[address & 7] = 0xff;
++			off_bytes[address & 7]  = off[i];
++			on_bytes[address & 7]   = on[i];
++		}
++		std::memcpy(&write.mask, mask_bytes, 8);
++		std::memcpy(&write.off, off_bytes, 8);
++		std::memcpy(&write.on, on_bytes, 8);
++		return write;
++	}
++
++	void Set(bool enabled) const {
++		if (mask == 0) {
++			return;
++		}
++		std::atomic_ref<uint64_t> word(*reinterpret_cast<uint64_t*>(address));
++		uint64_t                  current = word.load(std::memory_order_relaxed);
++		while (!word.compare_exchange_weak(current, (current & ~mask) | (enabled ? on : off),
++		                                   std::memory_order_seq_cst, std::memory_order_relaxed)) {
++		}
++	}
++};
++
++} // namespace Loader::GamePatch
++
++#endif // KYTY_LOADER_GAME_PATCH_LIVE_H_

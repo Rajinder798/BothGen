@@ -1,0 +1,98 @@
+diff --git a/src/graphics/presentation/flipGap.h b/src/graphics/presentation/flipGap.h
+new file mode 100644
+index 00000000..a7de84c0
+--- /dev/null
++++ b/src/graphics/presentation/flipGap.h
+@@ -0,0 +1,27 @@
++#ifndef KYTY_GRAPHICS_PRESENTATION_FLIP_GAP_H_
++#define KYTY_GRAPHICS_PRESENTATION_FLIP_GAP_H_
++
++#include <cstdint>
++
++namespace Libs::VideoOut {
++
++// Keeps flips that do not wait for a vblank at least one vblank period apart, so a title that moves
++// on by a fixed step with every flip never runs faster than on the console.
++class FlipGap {
++public:
++	[[nodiscard]] bool     MayFlip(uint64_t now) const { return now >= m_next; }
++	[[nodiscard]] uint64_t Next() const { return m_next; }
++
++	void Flipped(uint64_t now, uint64_t period) {
++		// A flip that came a little late does not move the ones after it: 60 stay 60 a second.
++		const bool keeps_pace = now >= m_next && now - m_next < period / 8;
++		m_next                = (keeps_pace ? m_next : now) + period;
++	}
++
++private:
++	uint64_t m_next = 0;
++};
++
++} // namespace Libs::VideoOut
++
++#endif // KYTY_GRAPHICS_PRESENTATION_FLIP_GAP_H_
+diff --git a/src/graphics/presentation/videoOut.cpp b/src/graphics/presentation/videoOut.cpp
+index d6ad22f3..72576de7 100644
+--- a/src/graphics/presentation/videoOut.cpp
++++ b/src/graphics/presentation/videoOut.cpp
+@@ -1,6 +1,8 @@
+ #include "common/hleWaitStats.h"
+ #include "graphics/presentation/videoOut.h"
+ 
++#include "graphics/presentation/flipGap.h"
++
+ #include "common/abi.h"
+ #include "common/assert.h"
+ #include "common/common.h"
+@@ -827,7 +829,8 @@ static Live::Switch g_present_abs_vblank("KYTY_PRESENT_ABS_VBLANK", Live::ParseD
+ // absolute vblank timeline of KYTY_PRESENT_ABS_VBLANK keeps the guest's vblank events on their clock).
+ // A frame that needs 25 ms is then shown at 25 ms instead of at the second vblank (33.3 ms): GT7's title
+ // screen and races run at the GPU/CP rate rather than at 60/n fps. Less exact than the console, where a
+-// vsync flip waits for the vblank; for titles that pace by flip completion.
++// vsync flip waits for the vblank; for titles that pace by flip completion. Two flips stay at least one
++// vblank period apart (flipGap.h), so a scene that could run faster does not.
+ static Live::Switch g_present_ready_flips("KYTY_PRESENT_READY_FLIPS", Live::ParseDefaultOff);
+ 
+ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+@@ -859,6 +862,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+ 	uint64_t abs_origin  = 0;
+ 	uint64_t abs_index   = 0;
+ 	uint32_t abs_refresh = 0;
++	FlipGap  flip_gap; // KYTY_PRESENT_READY_FLIPS
+ 
+ 	uint32_t placement_count = 0; // placement samples (common/cpuPlacement.h), every 8th vblank
+ 	while (!token.stop_requested()) {
+@@ -896,15 +900,19 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+ 			if (ready_flips || Config::GetPresentMode() == Config::PresentMode::Immediate) {
+ 				// Present each ready flip as it arrives; the guest's vblank events keep their clock.
+ 				while (!token.stop_requested() && now_ticks() < deadline) {
+-					if (m_flip_queue.Flip()) {
++					const bool may_flip = !ready_flips || flip_gap.MayFlip(now_ticks());
++					if (may_flip && m_flip_queue.Flip()) {
++						flip_gap.Flipped(now_ticks(), frequency / refresh);
+ 						continue;
+ 					}
+ 					const auto current = now_ticks();
+ 					if (current >= deadline) {
+ 						break;
+ 					}
++					const auto wake =
++					    may_flip ? deadline : std::clamp(flip_gap.Next(), current + 1, deadline);
+ 					const auto remaining_us =
+-					    ((deadline - current) * 1000000u + frequency - 1) / frequency;
++					    ((wake - current) * 1000000u + frequency - 1) / frequency;
+ 					Common::Thread::SleepMicro(
+ 					    static_cast<uint32_t>(std::clamp<uint64_t>(remaining_us, 1, 500)));
+ 				}
+@@ -939,7 +947,10 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
+ 		}
+ 
+ 		VblankBegin();
+-		bool presented = m_flip_queue.Flip();
++		bool presented = (!ready_flips || flip_gap.MayFlip(now_ticks())) && m_flip_queue.Flip();
++		if (presented && ready_flips) {
++			flip_gap.Flipped(now_ticks(), frequency / std::max(Config::GetVblankFrequency(), 1u));
++		}
+ 		if (!presented && m_presenter.NeedsSystemOverlayRefresh()) {
+ 			if (!m_presenter.PresentLastFrame()) {
+ 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));

@@ -18,6 +18,24 @@
       "path": "research/ps5/screenshot-key.patch",
       "sha256": "8902632c202fca0163c2ff1c4e8e542ab101f445fd486a81ca0cda34a96df6d1",
       "expected_tree": "243846be2289e8acb1886d98bd08233297c718f4"
+    },
+    {
+      "purpose": "Release unused video memory without waiting for the graphics card each time",
+      "path": "research/ps5/collector-without-waiting.patch",
+      "sha256": "2cdad2fd0f620ee4345423286b2aec6342b116bdd1724dd9b0aef8059a44abf2",
+      "expected_tree": "9ff22f5dba290d747583f9384fc1a54872f60f9c"
+    },
+    {
+      "purpose": "Switch changes from the game patch file on and off while the game runs, to compare them",
+      "path": "research/ps5/switch-game-changes.patch",
+      "sha256": "f7d71023db4982a3d11727e36022d8d82925ec2ada62e88437fb875a1ce9c383",
+      "expected_tree": "a8276dee859c04462f9bf30c49478eda9e9679c4"
+    },
+    {
+      "purpose": "Keep frames that are shown as soon as they are ready at least one display period apart",
+      "path": "research/ps5/show-frames-when-ready.patch",
+      "sha256": "3fb3c79fee2535dbb1d343342bacb2e84b20419d212ac84b221e5c2c3c8ff1e7",
+      "expected_tree": "66daeb0a8808f840bec275576fdd437cf93ab520"
     }
   ],
   "cmake_options": {
