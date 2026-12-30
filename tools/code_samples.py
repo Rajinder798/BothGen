@@ -164,19 +164,22 @@ def record_code(work, engine, wanted=None):
     stop = threading.Event()
 
     def run():
-        with contextlib.suppress(OSError, AttributeError):
-            kernel, pid = ctypes.PyDLL("kernel32"), None
-            kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-            while pid is None:
-                if stop.wait(0.5):
-                    return
-                pid = child_process(kernel, engine.name.lower().encode())
-            process = Process(pid)
+        with path.open("w", encoding="utf-8") as output:
             try:
-                with path.open("w", encoding="ascii") as output:
+                kernel, pid = ctypes.PyDLL("kernel32"), None
+                kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+                while pid is None:
+                    if stop.wait(0.5):
+                        output.write(f"{engine.name} was not found\n")
+                        return
+                    pid = child_process(kernel, engine.name.lower().encode())
+                process = Process(pid)
+                try:
                     watch(process, output, stop)
-            finally:
-                process.close()
+                finally:
+                    process.close()
+            except Exception as error:
+                output.write(f"stopped: {type(error).__name__}: {error}\n")
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()

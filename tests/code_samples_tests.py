@@ -55,7 +55,7 @@ class CodeSamplesTests(unittest.TestCase):
         self.assertEqual((process.returncode, output.strip()), (0, b"True"))
         text = (self.work / code_samples.SAMPLES).read_text()
         shares = [float(line.split()[3]) for line in text.splitlines() if line.startswith("thread")]
-        self.assertGreater(max(shares), 0.3, text[:2000])
+        self.assertGreater(max(shares, default=0), 0.3, text[:2000])
         self.assertIn(" samples ", text)
 
 
