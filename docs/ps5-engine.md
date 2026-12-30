@@ -29,7 +29,30 @@ functions compiled from that path. Each title has `build/play/<TITLE_ID>/` with
 its saves, shader cache, `ps5-log.txt` with the engine's errors, `ps5-frames.csv` with each frame's time,
 `ps5-video-memory.txt` and `last-run.json`.
 
-[Frame generation](frame-generation.md) is meant to work here too, and is not tested with this engine.
+[Frame generation](frame-generation.md) works here too.
+
+## Upscaling and sharpening
+
+In the app: **Settings**, **Upscaling**. It is there for a game whose file in `config/ps5-patches` has `picture_sizes`, so far
+Astro Bot 01.019.000. From a terminal: `--upscaling off|quality|balanced|performance` and `--no-sharpening`.
+
+| Choice | Astro Bot makes its picture at | Pixels |
+| --- | --- | --- |
+| Off | 1920x1080, its own lowest size | 100% |
+| Quality | 1280x720 | 44% |
+| Balanced | 1024x576; used on cards below 7 GB until you choose | 28% |
+| Performance | 768x432; not played yet | 16% |
+
+The enlarging is done by the game itself, which uses earlier frames for it. This is not DLSS or FSR. With Off, the changes for simpler
+models, small shadows and small effects are left out as well; the game's right speed stays. On cards of 7 GB or more nothing is changed
+until you choose Quality, Balanced or Performance. No such card has been tested.
+
+**Sharpening** is done when the finished picture is drawn in the window (`research/ps5/sharpen-picture.patch`, `KYTY_PRESENT_SHARPEN`,
+0 to 100, can change while the game runs). It moves each pixel away from its four neighbours, less at strong edges, and not far beyond
+the darkest and brightest of them. With it four places of the 4K picture are read for each pixel of the window, where one was read before.
+The app uses 50: in two pictures of the game that were made smaller to 1024x576 and 768x432 and enlarged again, that came closer to the
+original than no sharpening in all four cases, by 0.1 to 0.7 dB. That is a small gain, and those pictures were not enlarged the way the
+game does it. What it costs on the laptop, and how it looks in motion, is not tested yet.
 
 ## Settings
 

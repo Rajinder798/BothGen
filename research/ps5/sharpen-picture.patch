@@ -1,0 +1,230 @@
+diff --git a/src/graphics/host_gpu/shaders/gpu_video_out_downscale.frag b/src/graphics/host_gpu/shaders/gpu_video_out_downscale.frag
+index 908b5963..0c8e557f 100644
+--- a/src/graphics/host_gpu/shaders/gpu_video_out_downscale.frag
++++ b/src/graphics/host_gpu/shaders/gpu_video_out_downscale.frag
+@@ -5,6 +5,7 @@
+ // Each target pixel averages a two-texel box of the source on every downscaled axis, which
+ // cancels one-texel dither patterns at any phase; an axis that is not downscaled interpolates
+ // linearly like a blit.
++// With KYTY_PRESENT_SHARPEN it draws every frame, of any size, and sharpens it.
+ 
+ layout(location = 0) out vec4 color;
+ layout(binding = 0) uniform sampler2D source; // linear, clamp to edge
+@@ -16,6 +17,8 @@ layout(push_constant) uniform Downscale {
+ 	                  // linear tap per pixel, as a blit (a downscale beyond 2:1, which the box cannot cover)
+ 	float white_nits; // SDR reference white for the PQ conversion
+ 	float peak_nits;  // highlight luminance mapped to SDR white (soft shoulder)
++	vec2  offset;     // of the picture in the target, in pixels
++	float sharpen;    // 0 to 1, 0 is off (KYTY_PRESENT_SHARPEN)
+ };
+ 
+ // HDR10 -> SDR for a game that outputs PQ while the window is SDR: the ST 2084 EOTF, the
+@@ -61,14 +64,24 @@ void Taps(float c, float s, out float a, out float wa, out float b, out float wb
+ 	}
+ }
+ 
+-void main() {
+-	const vec2 c = gl_FragCoord.xy * scale;
++// What a target pixel shows without sharpening. at: its centre, in target pixels of the picture.
++vec4 Pixel(vec2 at) {
++	const vec2 c = at * scale;
+ 	float      ax, wax, bx, wbx, ay, way, by, wby;
+ 	Taps(c.x, scale.x, ax, wax, bx, wbx);
+ 	Taps(c.y, scale.y, ay, way, by, wby);
+ 	const vec2  texel = 1.0 / vec2(size);
+ 	const float lod   = float(level);
+-	if ((flags & 2u) != 0u) {
++	vec4        color;
++	if (sharpen > 0.0 && (flags & 2u) != 0u) {
++		// Four linear taps, one for each quarter of the pixel: one alone leaves out most of a large
++		// source, and sharpening would bring out the noise of that.
++		const vec2 q = scale * 0.25;
++		color        = (textureLod(source, (c - q) * texel, lod) + textureLod(source, (c + q) * texel, lod) +
++		         textureLod(source, (c + vec2(q.x, -q.y)) * texel, lod) +
++		         textureLod(source, (c + vec2(-q.x, q.y)) * texel, lod)) *
++		        0.25;
++	} else if ((flags & 2u) != 0u) {
+ 		color = textureLod(source, c * texel, lod);
+ 	} else {
+ 		color = (textureLod(source, vec2(ax, ay) * texel, lod) * wax +
+@@ -82,4 +95,25 @@ void main() {
+ 		color.rgb = PqToSdr(color.rgb);
+ 		color.a   = 1.0;
+ 	}
++	return color;
++}
++
++void main() {
++	const vec2 at = gl_FragCoord.xy - offset;
++	color         = Pixel(at);
++	if (sharpen > 0.0) {
++		// Moves the pixel away from its four neighbours. Less where the contrast is high already, and
++		// never far beyond the darkest and brightest of the five, so edges get no bright rims.
++		const vec3 left  = Pixel(at + vec2(-1.0, 0.0)).rgb;
++		const vec3 right = Pixel(at + vec2(1.0, 0.0)).rgb;
++		const vec3 up    = Pixel(at + vec2(0.0, -1.0)).rgb;
++		const vec3 down  = Pixel(at + vec2(0.0, 1.0)).rgb;
++		const vec3 low   = min(color.rgb, min(min(left, right), min(up, down)));
++		const vec3 high  = max(color.rgb, max(max(left, right), max(up, down)));
++		const vec3 room  = sqrt(clamp(min(low, 1.0 - high) / max(high, 1.0e-3), 0.0, 1.0));
++		const vec3 rim   = (high - low) * 0.1;
++		const vec3 moved = color.rgb + (color.rgb - (left + right + up + down) * 0.25) *
++		                                   (sharpen * 1.6) * (0.35 + 0.65 * room);
++		color.rgb        = clamp(clamp(moved, low - rim, high + rim), 0.0, 1.0);
++	}
+ }
+diff --git a/src/graphics/presentation/window/swapchain.cpp b/src/graphics/presentation/window/swapchain.cpp
+index e28df4c7..73c17eb0 100644
+--- a/src/graphics/presentation/window/swapchain.cpp
++++ b/src/graphics/presentation/window/swapchain.cpp
+@@ -1,4 +1,5 @@
+ #include "common/assert.h"
++#include "common/liveSwitch.h"
+ #include "common/common.h"
+ #include "common/hangWatchdog.h"
+ #include "common/debugCounters.h"
+@@ -741,6 +742,12 @@ static bool PresentBoxDownscaleEnabled() {
+ 	return enabled;
+ }
+ 
++// KYTY_PRESENT_SHARPEN=<0..100> (live switch, default 0): draws every main frame with PresentFilter,
++// which then sharpens it by so many percent. For games that make a small picture and enlarge it.
++static Live::Switch g_present_sharpen("KYTY_PRESENT_SHARPEN", [](const char* value) -> int64_t {
++	return value != nullptr ? std::clamp<int64_t>(std::strtoll(value, nullptr, 10), 0, 100) : 0;
++});
++
+ // A pipeline that draws the fullscreen triangle with `fragment_code` into one `format` attachment.
+ static vk::Pipeline CreateFullscreenPipeline(vk::Device device, vk::PipelineLayout layout,
+                                              std::span<const uint32_t> fragment_code,
+@@ -837,7 +844,11 @@ bool PresentNeedsFilter(vk::Extent2D source, vk::Extent2D target) noexcept {
+ 
+ void PresentFilter::Record(vk::Device device, vk::CommandBuffer command, vk::ImageView source_view,
+                            uint32_t level, vk::Extent2D source, vk::ImageView target_view,
+-                           vk::Format target_format, vk::Extent2D target, bool pq_to_sdr) {
++                           vk::Format target_format, vk::Extent2D target, bool pq_to_sdr,
++                           float sharpen, vk::Rect2D rect) {
++	if (rect.extent == vk::Extent2D {}) {
++		rect.extent = target;
++	}
+ 	struct Constants {
+ 		int32_t  size[2];
+ 		float    scale[2];
+@@ -845,8 +856,10 @@ void PresentFilter::Record(vk::Device device, vk::CommandBuffer command, vk::Ima
+ 		uint32_t flags;
+ 		float    white_nits;
+ 		float    peak_nits;
++		float    offset[2];
++		float    sharpen;
+ 	};
+-	static_assert(sizeof(Constants) == 32);
++	static_assert(sizeof(Constants) == 44);
+ 	if (m_layout == nullptr) {
+ 		vk::SamplerCreateInfo sampler {};
+ 		sampler.magFilter    = vk::Filter::eLinear;
+@@ -895,34 +908,42 @@ void PresentFilter::Record(vk::Device device, vk::CommandBuffer command, vk::Ima
+ 	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_layout, 0, 1, &write);
+ 	const Constants constants {
+ 	    {static_cast<int32_t>(source.width), static_cast<int32_t>(source.height)},
+-	    {static_cast<float>(source.width) / static_cast<float>(target.width),
+-	     static_cast<float>(source.height) / static_cast<float>(target.height)},
++	    {static_cast<float>(source.width) / static_cast<float>(rect.extent.width),
++	     static_cast<float>(source.height) / static_cast<float>(rect.extent.height)},
+ 	    level,
+ 	    // The two-texel box covers at most a 2:1 downscale; beyond that (only an HDR10 frame on an
+ 	    // SDR window takes this pass then) one linear tap per pixel, as the blit it replaces.
+ 	    (pq_to_sdr ? 1u : 0u) |
+-	        (source.width > 2ull * target.width || source.height > 2ull * target.height ? 2u : 0u),
++	        (source.width > 2ull * rect.extent.width || source.height > 2ull * rect.extent.height ? 2u
++	                                                                                              : 0u),
+ 	    PqToSdrWhiteNits(),
+-	    PqToSdrPeakNits()};
++	    PqToSdrPeakNits(),
++	    {static_cast<float>(rect.offset.x), static_cast<float>(rect.offset.y)},
++	    sharpen};
+ 	command.pushConstants(m_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(constants),
+ 	                      &constants);
+ 	command.bindPipeline(vk::PipelineBindPoint::eGraphics, m_pipeline);
+ 	vk::RenderingAttachmentInfo attachment {};
+ 	attachment.imageView   = target_view;
+ 	attachment.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+-	attachment.loadOp      = vk::AttachmentLoadOp::eDontCare;
+-	attachment.storeOp     = vk::AttachmentStoreOp::eStore;
++	// Black bars beside a picture that does not fill the target.
++	attachment.loadOp  = rect.extent == target ? vk::AttachmentLoadOp::eDontCare
++	                                           : vk::AttachmentLoadOp::eClear;
++	attachment.storeOp = vk::AttachmentStoreOp::eStore;
+ 	vk::RenderingInfo rendering {};
+ 	rendering.renderArea.extent    = target;
+ 	rendering.layerCount           = 1;
+ 	rendering.colorAttachmentCount = 1;
+ 	rendering.pColorAttachments    = &attachment;
+ 	command.beginRendering(&rendering);
+-	const vk::Viewport viewport {
+-	    0.0f, 0.0f, static_cast<float>(target.width), static_cast<float>(target.height), 0.0f, 1.0f};
+-	const vk::Rect2D scissor {{0, 0}, target};
++	const vk::Viewport viewport {static_cast<float>(rect.offset.x),
++	                             static_cast<float>(rect.offset.y),
++	                             static_cast<float>(rect.extent.width),
++	                             static_cast<float>(rect.extent.height),
++	                             0.0f,
++	                             1.0f};
+ 	command.setViewport(0, 1, &viewport);
+-	command.setScissor(0, 1, &scissor);
++	command.setScissor(0, 1, &rect);
+ 	command.draw(3, 1, 0, 0);
+ 	command.endRendering();
+ }
+@@ -1103,8 +1124,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame*
+ 	                      : vk::Extent2D {};
+ 	// An HDR10 frame on an SDR window is converted by the filter pass (KYTY_HDR_TO_SDR).
+ 	const bool pq_to_sdr = source != nullptr && source->hdr && !m_hdr_active && PqToSdrEnabled();
+-	const bool filtered  = source != nullptr && (pq_to_sdr || (PresentBoxDownscaleEnabled() &&
+-	                                                           PresentNeedsFilter(source_extent, m_extent)));
++	const auto sharpen   = static_cast<float>(g_present_sharpen.Get()) / 100.0f;
++	const bool filtered  = source != nullptr &&
++	                      (pq_to_sdr || sharpen > 0.0f ||
++	                       (PresentBoxDownscaleEnabled() && PresentNeedsFilter(source_extent, m_extent)));
+ 	if (filtered) {
+ 		if (source->view == nullptr) {
+ 			vk::ImageViewCreateInfo view {};
+@@ -1148,9 +1171,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame*
+ 	vk_command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, write_stage,
+ 	                           vk::DependencyFlags {}, 0, nullptr, 0, nullptr, 1, &to_transfer);
+ 
+-	// The filter pass (KYTY_HDR_TO_SDR, KYTY_PRESENT_BOX_DOWNSCALE) always fills the whole image.
++	// Without sharpening the filter pass (KYTY_HDR_TO_SDR, KYTY_PRESENT_BOX_DOWNSCALE) fills the whole image.
+ 	const auto* aspect_source = source != nullptr ? source : overlay.frame;
+-	const auto  game_rect     = !filtered && !Config::StretchEnabled() && aspect_source != nullptr
++	const auto  game_rect     = (!filtered || sharpen > 0.0f) && !Config::StretchEnabled() &&
++	                                     aspect_source != nullptr
+ 	                                ? FitAspect(aspect_source->image.extent, m_extent)
+ 	                                : vk::Rect2D {{0, 0}, m_extent};
+ 	if (!filtered && (source == nullptr || game_rect.extent != m_extent)) {
+@@ -1169,7 +1193,8 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame*
+ 	}
+ 	if (filtered) {
+ 		m_filter.Record(m_window.graphic_ctx.device, vk_command, source->view, 0, source_extent,
+-		                m_image_views[m_image_index], m_format, m_extent, pq_to_sdr);
++		                m_image_views[m_image_index], m_format, m_extent, pq_to_sdr, sharpen,
++		                game_rect);
+ 	} else if (source != nullptr) {
+ 		vk::ImageBlit region {};
+ 		region.srcSubresource.aspectMask     = vk::ImageAspectFlagBits::eColor;
+diff --git a/src/graphics/presentation/window/windowInternal.h b/src/graphics/presentation/window/windowInternal.h
+index 10d2bdbc..4e8506f8 100644
+--- a/src/graphics/presentation/window/windowInternal.h
++++ b/src/graphics/presentation/window/windowInternal.h
+@@ -44,10 +44,12 @@ public:
+ 	// Draws level `level` (extent `source`, at most twice `target` on each axis) of `source_view`
+ 	// over all of `target_view`. The source view is in eShaderReadOnlyOptimal; the target is in
+ 	// eColorAttachmentOptimal.
++	// sharpen: 0 to 1; rect: where the picture goes in the target, the rest gets black (default: all).
+ 	// pq_to_sdr: the source holds HDR10 (PQ) and the target is SDR (KYTY_HDR_TO_SDR, swapchain.cpp).
+ 	void Record(vk::Device device, vk::CommandBuffer command, vk::ImageView source_view,
+ 	            uint32_t level, vk::Extent2D source, vk::ImageView target_view,
+-	            vk::Format target_format, vk::Extent2D target, bool pq_to_sdr = false);
++	            vk::Format target_format, vk::Extent2D target, bool pq_to_sdr = false,
++	            float sharpen = 0.0f, vk::Rect2D rect = {});
+ 	void Release(vk::Device device);
+ 
+ private:

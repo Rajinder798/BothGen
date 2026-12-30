@@ -14,7 +14,7 @@ homebrew launcher, its checks and the engine are unchanged.
 Double-click `open-app.bat`. The window lists the games in the `games` folder and
 any folder added with **Add a game**. **Play** detects PS4 or PS5 from the game's own
 files and starts the right engine without a console window. **Settings** holds full
-screen, [frame generation](frame-generation.md), frame rate and, to compare engines, the engine; they are kept per game in
+screen, [frame generation](frame-generation.md), [upscaling](ps5-engine.md#upscaling-and-sharpening) for Astro Bot, frame rate and, to compare engines, the engine; they are kept per game in
 `build/play`. After a session the window shows the frame rate and the freezes.
 Arrow keys, Enter and Esc or a standard controller move through it; the controller is
 ignored while a game runs. Covers and backgrounds are read from the game's own
