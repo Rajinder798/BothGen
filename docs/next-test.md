@@ -5,9 +5,9 @@ on the laptop is updated for them.
 
 ## A. The level that crashed
 
-Start Astro Bot with the settings of the last run and play the new level with the Aztec buildings in the sky for at
-least 5 minutes. Its physics now gets the short steps of a console. Look at how loose things move, such as coins, balls
-and crates, and at whether Astro himself runs and jumps at the right speed.
+Done once: on 30 December the level with the Aztec buildings in the sky ran for 15 minutes to its end. Play it once more
+to be sure. Look at how loose things move, such as coins, balls and crates, and note what is on the screen about five
+minutes into the level, where the game fell to 15 FPS.
 
 ## B. Astro Bot, two short sessions in the same level
 
