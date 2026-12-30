@@ -409,6 +409,15 @@ class PlayGameTests(unittest.TestCase):
                 self.assertNotEqual(off, on)
                 self.assertGreater(int(change["offset"], 16), 0)
 
+    def test_astro_bot_calls_the_clock_code_that_is_there(self):
+        plan = json.loads((play_game.PS5_PATCHES / "PPSA21567-01.019.000.json").read_text(encoding="utf-8"))
+        code, call = (mod["memory"][0] for mod in plan["mods"][-2:])
+        site, jump, body = int(call["offset"], 16), bytes.fromhex(call["on"]), bytes.fromhex(code["on"])
+        self.assertEqual((jump[0], site + 5 + int.from_bytes(jump[1:], "little", signed=True)), (0xE8, int(code["offset"], 16)))
+        # Only the call's address changes, inside one aligned 8-byte word, so it can be switched while the game runs.
+        self.assertEqual((site + 1) // 8, (site + 4) // 8)
+        self.assertEqual((body[-1], set(bytes.fromhex(code["off"]))), (0xC3, {0}))
+
     def test_frame_generation_reaches_both_engines_and_nothing_else(self):
         layer = self.root / "framegen"
         layer.mkdir()

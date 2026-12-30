@@ -145,6 +145,15 @@ graphics card was 95 to 98% busy. That card held at 87 degrees and slowed down f
 known yet: how much of the card's time frame generation takes from the game. `EXTRA_FRAMES` in the speed test below
 switches it off and on for that.
 
+The owner also found the game in slow motion although 30 to 50 FPS were shown. The program explains it: each picture
+moves the game on by exactly 1/60 of a second (0x3550 returns it), once, with no catching up. At 20 FPS the game
+therefore runs at a third of its speed, whatever is shown. The step has one place, set by the game's own function for
+60, 90 and 120 FPS. Two more changes in the patch file use it: `research/ps5/astro-bot-clock.s`, placed in unused
+space behind the program, sets the step to what the last pictures took, between 1/60 and 1/30 of a second. Run by
+itself with uneven frame times the game's speed came out at 100% for 60, 50 and 40 FPS (100, 83 and 67% before), 80% at
+24 (40) and 67% at 20 (34). A longer step than 1/30 waits for a test, because the makers never used one that long. Not run in
+the game yet. `KYTY_GAME_MODS_OFF=128` starts without it.
+
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`
