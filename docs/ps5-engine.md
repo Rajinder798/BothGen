@@ -82,7 +82,7 @@ of 25 and the longest 3.7 seconds instead of 17.6. Sky Garden ran at about 15 FP
 card 45 to 65 ms at 1237 MHz, spread over the scene, its lighting and shadows, with 5 to 25 ms of waiting. The
 game had already gone down to its lowest picture size, 1920x1080.
 
-`config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step to 1280x720 on small cards. It
+`config/ps5-patches/PPSA21567-01.019.000.json` therefore lowers that lowest step on small cards, first to 1280x720. It
 changes the size tables in memory through the engine's `--game-patch`; the game's files stay as they are. It
 also doubles five command buffers, which the engine does by itself only for version 01.018.000. The game's
 program holds the expected bytes at every place; a fourth run
@@ -167,7 +167,19 @@ while he played, so with much scatter:
 engine shows a finished frame at the next tick of a 60 Hz clock, as a console does, so a frame of 35 ms takes 50, and the switching between
 the two looks uneven. The fork has a switch to show frames when they are ready, `KYTY_PRESENT_READY_FLIPS`, which had no limit: scenes that can run
 faster than 60 FPS would have run too fast. `research/ps5/show-frames-when-ready.patch` keeps two frames at least one 60 Hz period apart.
-Astro Bot waits only for its own frames and not for the clock, judged from the functions it imports. Not run in the game yet.
+Astro Bot waits only for its own frames and not for the clock, judged from the functions it imports.
+
+Eleventh run, the same day, 523 seconds, closed normally, with that switch on and a longest step of 1/24: the snow level, played to its end,
+at 27.1 FPS on average and about 96% of the game's real speed. The logos and title stayed at 60 FPS. In turns of ten seconds:
+
+- Frames shown when ready: the time from one frame to the next changed by 4.0 ms on average, and by more than 10 ms for 3% of
+  the frames. Waiting for the 60 Hz clock: 9.5 ms, and 52%. The frame rate differed by about 3%. The switch is now part of the game's patch file, under `settings`.
+- Without the extra frames 8.3% faster in the middle of four turns (0 to 18%). `between.comp` looked at up to five motions for
+  every pixel; it now takes equal ones once. That is about half the texture reads in moving Astro Bot pictures, and in tests
+  against true frames the result stays within 0.1 dB, once 1.1 dB at 44 dB. Its cost in the game is not measured yet.
+
+The graphics card is the limit, at 87 degrees and 1,370 to 1,600 MHz. So the lowest picture size is now 1024x576, 64% of the pixels of
+1280x720. Not run in the game yet, and the picture will be softer.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

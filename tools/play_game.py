@@ -1011,10 +1011,10 @@ def ps5_settings(engine, title_id, work):
 
 
 def game_changes(path):
-    """The changes that start switched off, as the engine's switch for them: a bit for each, the first is 1."""
-    mods = json.loads(path.read_text(encoding="utf-8")).get("mods", ())
-    off = sum(1 << number for number, mod in enumerate(mods) if mod.get("start") == "off")
-    return {"KYTY_GAME_MODS_OFF": str(off)} if mods else {}
+    """The game's own engine settings, and which changes start switched off: a bit for each, the first is 1."""
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    off = sum(1 << number for number, mod in enumerate(plan["mods"]) if mod.get("start") == "off")
+    return {**plan.get("settings", {}), "KYTY_GAME_MODS_OFF": str(off)}
 
 
 def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.run, extra_frames=False):

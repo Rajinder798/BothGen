@@ -15,16 +15,20 @@ layout(std430, binding = 4) buffer Report {
     uint unexplained; // Those where no motion fits: many of them mean a new scene
 };
 
+// Motions closer to each other than this, in pixels, count as one.
+const float ALIKE = 0.13;
+
 vec2 texel;
 
-float difference(vec2 at, vec2 v) {
+/// a and b: the pixel itself in both frames.
+float difference(vec2 at, vec2 v, vec3 a, vec3 b) {
     // The pixel counts most, its neighbours keep noise from deciding.
-    const vec2 near[5] = vec2[](vec2(0.0), vec2(1.5, 0.5), vec2(-0.5, 1.5), vec2(-1.5, -0.5), vec2(0.5, -1.5));
-    float sum = 0.0;
-    for (int i = 0; i < 5; ++i) {
+    const vec2 near[4] = vec2[](vec2(1.5, 0.5), vec2(-0.5, 1.5), vec2(-1.5, -0.5), vec2(0.5, -1.5));
+    float sum = dot(abs(a - b), vec3(2.0));
+    for (int i = 0; i < 4; ++i) {
         const vec3 d = abs(textureLod(before, (at + near[i] - v) * texel, 0.0).rgb -
                            textureLod(after, (at + near[i] + v) * texel, 0.0).rgb);
-        sum += (d.r + d.g + d.b) * (i == 0 ? 2.0 : 1.0);
+        sum += d.r + d.g + d.b;
     }
     return sum / 18.0;
 }
@@ -42,29 +46,45 @@ void main() {
     const ivec2 corner = ivec2(floor(block));
     const vec2 part = block - vec2(corner);
 
+    // Neighbouring blocks mostly move alike. Each motion is looked at once, with the weight of all
+    // blocks that have it: that is most of the time this shader takes.
+    vec2 motions[5];
+    float weights[5];
+    motions[0] = vec2(0.0);
+    weights[0] = 0.02;
+    int count = 1;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 offset = ivec2(i & 1, i >> 1);
+        const vec2 v = texelFetch(motion, clamp(corner + offset, ivec2(0), ivec2(blocks) - 1), 0).xy * 2.0;
+        const vec2 share = mix(1.0 - part, part, vec2(offset));
+        int same = 0;
+        while (same < count && any(greaterThan(abs(motions[same] - v), vec2(ALIKE)))) {
+            ++same;
+        }
+        if (same == count) {
+            motions[count] = v;
+            weights[count++] = 0.0;
+        }
+        weights[same] += share.x * share.y + 0.01;
+    }
+
     vec3 color = vec3(0.0);
     float total = 0.0;
     float closest = 1.0;
-    for (int i = 0; i < 5; ++i) {
-        vec2 v = vec2(0.0);
-        float weight = 0.02;
-        if (i < 4) {
-            const ivec2 offset = ivec2(i & 1, i >> 1);
-            v = texelFetch(motion, clamp(corner + offset, ivec2(0), ivec2(blocks) - 1), 0).xy * 2.0;
-            const vec2 share = mix(1.0 - part, part, vec2(offset));
-            weight = share.x * share.y + 0.01;
-        }
-        const float d = difference(at, v);
-        closest = min(closest, d);
-        weight *= exp(-d * 60.0) + 1e-5;
+    for (int i = 0; i < count; ++i) {
+        const vec2 v = motions[i];
         const vec2 from = (at - v) * texel;
         const vec2 to = (at + v) * texel;
+        const vec3 a = textureLod(before, from, 0.0).rgb;
+        const vec3 b = textureLod(after, to, 0.0).rgb;
+        const float d = difference(at, v, a, b);
+        float weight = weights[i];
+        closest = min(closest, d);
+        weight *= exp(-d * 60.0) + 1e-5;
         // Outside the screen only the other frame knows.
         const float has_from = all(equal(from, clamp(from, 0.0, 1.0))) ? 1.0 : 0.0;
         const float has_to = all(equal(to, clamp(to, 0.0, 1.0))) ? 1.0 : 0.0;
         const float both = has_from + has_to;
-        const vec3 a = textureLod(before, from, 0.0).rgb;
-        const vec3 b = textureLod(after, to, 0.0).rgb;
         color += weight * (both > 0.0 ? (a * has_from + b * has_to) / max(both, 1.0) : (a + b) * 0.5);
         total += weight;
     }
