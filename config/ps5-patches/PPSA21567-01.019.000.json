@@ -89,6 +89,7 @@
     },
     {
       "name": "At most two shadow layers",
+      "start": "off",
       "note": "The sun's shadow is drawn in 2 to 4 layers for near and far (DirShadowCascadeCap). This stops at 2.",
       "memory": [
         {
@@ -132,13 +133,13 @@
         {
           "offset": "74BE000",
           "off": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-          "on": "488B83D00100004889C148870DEF0F000083BBAC0000003C755E4829C8B9358200004839C8480F47C1B91A410000483D5C440000480F42C1488B151120B3014829D048C1F8024801D0C5FB100557E4E8004839C87615C5F057C9C4E1F32AC8C5FB100521E6E800C5FB5EC14883EC08E84C54B4F84883C408C5FA1005C81FB301C3"
+          "on": "488B83D00100004889C148870DEF0F000083BBAC0000003C755E4829C8B9C3A200004839C8480F47C1B91A410000483D5C440000480F42C1488B151120B3014829D048C1F8024801D0C5FB100557E4E8004839C87615C5F057C9C4E1F32AC8C5FB100521E6E800C5FB5EC14883EC08E84C54B4F84883C408C5FA1005C81FB301C3"
         }
       ]
     },
     {
       "name": "Game speed follows real time",
-      "note": "The game moves on by 1/60 of a second with every picture, so below 60 FPS everything runs slower. With this a step is as long as the last pictures took, at most 1/30 of a second: full speed down to 30 FPS and two thirds instead of one third at 20.",
+      "note": "The game moves on by 1/60 of a second with every picture, so below 60 FPS everything runs slower. With this a step is as long as the last pictures took, at most 1/24 of a second: full speed down to 24 FPS and five sixths instead of one third at 20.",
       "memory": [
         {
           "offset": "2A3932",

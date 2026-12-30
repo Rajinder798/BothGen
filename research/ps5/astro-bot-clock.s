@@ -23,7 +23,7 @@ _start:
   cmp dword ptr [rbx+0xac], 60
   jne done
   sub rax, rcx
-  mov ecx, 33333                # longest step
+  mov ecx, 41667                # longest step
   cmp rax, rcx
   cmova rax, rcx
   mov ecx, 16666                # shortest step

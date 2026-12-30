@@ -138,7 +138,7 @@ slowest 1% of frames were at about 15 FPS. Turns of ten seconds, each against it
 - With the old waiting 6% and 10% slower. The committing thread's wait for the graphics card fell from about 10 to
   less than 1 ms a frame, and the collector from about 5 to 0.2 ms.
 - All four game changes together 8.2% and 8.5% faster. Alone each turn differed too much to tell them apart, as the
-  owner was moving. All four now start switched on; `"start": "off"` in the file would switch one off again.
+  owner was moving. `"start": "off"` in the file leaves one switched off.
 
 The limit has moved: later in the level the committing thread waited 10 to 16 ms a frame for new work while the
 graphics card was 95 to 98% busy. That card held at 87 degrees and slowed down from 1,890 MHz to about 1,300. Not
@@ -149,10 +149,25 @@ The owner also found the game in slow motion although 30 to 50 FPS were shown. T
 moves the game on by exactly 1/60 of a second (0x3550 returns it), once, with no catching up. At 20 FPS the game
 therefore runs at a third of its speed, whatever is shown. The step has one place, set by the game's own function for
 60, 90 and 120 FPS. Two more changes in the patch file use it: `research/ps5/astro-bot-clock.s`, placed in unused
-space behind the program, sets the step to what the last pictures took, between 1/60 and 1/30 of a second. Run by
-itself with uneven frame times the game's speed came out at 100% for 60, 50 and 40 FPS (100, 83 and 67% before), 80% at
-24 (40) and 67% at 20 (34). A longer step than 1/30 waits for a test, because the makers never used one that long. Not run in
-the game yet. `KYTY_GAME_MODS_OFF=128` starts without it.
+space behind the program, sets the step to what the last pictures took, between 1/60 and, now, 1/24 of a second. Run by
+itself with uneven frame times the game's speed came out at 100% for 60 to 30 FPS (100 to 50% before), 95% at
+24 (40) and 84% at 20 (34). `KYTY_GAME_MODS_OFF=128` starts without it.
+
+Tenth run, 30 December 2026, 1476 seconds, closed normally, with that step limited to 1/30: the owner played another
+level with snow (`bumper_enemy_snowy_canyon`) for 18 minutes and found it smoother, "not very smooth but improved". He named no
+problem with movement. The game ran at 26.2 FPS on average there, about 85% of its real speed by the recorded frame times, where a
+fixed step would have given 44%. The graphics card was 95 to 98% busy at 87 degrees and about 1,300 MHz. Turns of ten seconds
+while he played, so with much scatter:
+
+- Without the extra frames 6.9% faster in the middle of six turns, from -15 to +24%. Frame generation costs about that.
+- With all shadow layers 6.6% faster in the middle of five turns, from -3 to +24%, after no gain from leaving one out in the run before.
+  So leaving it out gains nothing, and all layers are back.
+
+88% of the frames came exactly two or three 60 Hz periods after the last: 63% after 33.3 ms and 25% after 50. The
+engine shows a finished frame at the next tick of a 60 Hz clock, as a console does, so a frame of 35 ms takes 50, and the switching between
+the two looks uneven. The fork has a switch to show frames when they are ready, `KYTY_PRESENT_READY_FLIPS`, which had no limit: scenes that can run
+faster than 60 FPS would have run too fast. `research/ps5/show-frames-when-ready.patch` keeps two frames at least one 60 Hz period apart.
+Astro Bot waits only for its own frames and not for the clock, judged from the functions it imports. Not run in the game yet.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

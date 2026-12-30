@@ -1,13 +1,14 @@
 # What to test next
 
-Written on 30 December 2026, after the run in which Sky Garden was played to its end.
+Written on 30 December 2026, after the run in which another level was played for 18 minutes.
 
 ## A. Astro Bot at the right speed, and what the extra frames cost
 
-1. Close the app and open it again. The engine needs no update.
+1. Close the app and open it again. **Engines**, PS5 engine, **Update**. Do not play while it builds.
 2. Let the laptop cool down, keep it plugged in with its back raised, and choose its fastest fan mode.
-3. Start Astro Bot with **Frame generation** on and go into Sky Garden. From minute 5 to about minute 10 the extra
-   frames go off and on every 10 seconds, and in other turns all shadow layers come back. Keep moving, stay in the level.
+3. Start Astro Bot with **Frame generation** on and go into the same level as last time. From minute 5 to about minute 10 the
+   extra frames go off for 10 seconds now and then, and in other turns frames wait for the 60 Hz clock again. Keep moving,
+   stay in the level.
 4. Play 5 more minutes and quit the game normally.
 
 First of all: does Astro run and jump at normal speed now, and does anything go wrong with movement: falling through

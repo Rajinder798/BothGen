@@ -30,6 +30,12 @@
       "path": "research/ps5/switch-game-changes.patch",
       "sha256": "f7d71023db4982a3d11727e36022d8d82925ec2ada62e88437fb875a1ce9c383",
       "expected_tree": "a8276dee859c04462f9bf30c49478eda9e9679c4"
+    },
+    {
+      "purpose": "Keep frames that are shown as soon as they are ready at least one display period apart",
+      "path": "research/ps5/show-frames-when-ready.patch",
+      "sha256": "3fb3c79fee2535dbb1d343342bacb2e84b20419d212ac84b221e5c2c3c8ff1e7",
+      "expected_tree": "66daeb0a8808f840bec275576fdd437cf93ab520"
     }
   ],
   "cmake_options": {
