@@ -244,6 +244,19 @@ physics goes out of control in this level. A console always gives it steps of 1/
 `research/ps5/astro-bot-physics-step.s` limits the step to 1/60 again, for the physics alone. That should keep it stable, as in the runs before the
 clock was changed, but it is not tested in the game yet. The price: below 60 FPS loose objects fall and roll slower than the rest of the game moves.
 
+The seventeenth run (1,235 seconds, 30 December) played that level for 922 seconds, from its start to the world map, without a crash. The two runs
+before stopped in it after 14 and 60 seconds. One run is not proof, but the fix holds so far. The speed in the level:
+
+| Part of the level (seconds of the run) | Average FPS | Graphics card busy | What limits it |
+|---|---|---|---|
+| 199 to 490 | 24.4 | 82 to 98% | processor and graphics card, up to 6,000 draws in a frame |
+| 490 to 690 | 15.1 | about 47% | the game's own code; the engine waits for it more than half of the time |
+| 690 to 1055 | 33.0 | 92 to 98% | graphics card at about 1,440 MHz |
+
+In the slow part the game's clock reaches its longest step (1/24), so the game runs at about 63% of its speed and loose objects at about 25%.
+Whether the shorter physics steps have a part in the slowness there is not known: no earlier run came this far.
+Three 3840x2160 images did not fit in video memory in this run and were kept in the computer's memory, which is much slower.
+
 ### Video memory: what is left to save
 
 From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
