@@ -1,20 +1,11 @@
 # What to test next
 
-Written on 30 December 2026, after the run in which the snow level and Sky Garden were played to their ends.
+Written on 30 December 2026, after the run with three levels of Astro Bot.
 
-## A. Astro Bot with frame generation that does not hold it back
+## A. Astro Bot, just playing
 
-1. Close the app and open it again. The engine needs no update.
-2. Let the laptop cool down, keep it plugged in with its back raised, and choose its fastest fan mode.
-3. Start Astro Bot with **Frame generation** on and go into the same level as last time. From minute 5 to about minute 9 the
-   extra frames go off and on every 10 seconds. Keep moving, stay in the level.
-4. Play 5 more minutes and quit the game normally.
-
-First of all: is the picture too soft now, or is the extra speed worth it? Does anything go wrong with movement: falling through
-the ground, jumps that are too high or too short, shaking things, a scene that does not go on?
-
-Say if shadows, things in the distance or small effects look wrong, if there is a ghost around Astro when he runs, and
-how the controls feel.
+The automatic comparisons are off. Play new levels, with the laptop in its fastest fan mode and its back raised. Note any
+level where something looks wrong or missing, where the game stops, or where movement feels wrong, and press F12 there.
 
 ## B. God of War III, only if its folder is on the laptop again
 

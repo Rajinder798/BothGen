@@ -20,7 +20,7 @@ Measured on the owner's laptop: Intel i5-11400H, RTX 3050 Laptop with 4 GB, 16 G
 | Game | Console | Result | Record |
 | --- | --- | --- | --- |
 | God of War III Remastered (CUSA01715) | PS4 | About 60 FPS in long sessions, or about 117 shown with frame generation. Saves load. Short stutters while an area loads. | [PS4 runs](docs/play-game.md) |
-| Astro Bot (PPSA21567, 01.019.000) | PS5 | **Not smooth enough to call playable.** Logos and title at 60 FPS, the opening at about 50, two levels played to their ends at 17 to 30; about twice that shown with frame generation. | [PS5 runs](docs/ps5-engine.md) |
+| Astro Bot (PPSA21567, 01.019.000) | PS5 | **Not smooth enough to call playable.** Logos and title at 60 FPS, the opening at about 50, three levels at 24 to 29 on average, two of them played to their ends; about twice that shown with frame generation. | [PS5 runs](docs/ps5-engine.md) |
 
 No other commercial game has been tested, so please do not read this as a compatibility list. The next goal
 is Astro Bot at a steady 30 FPS.

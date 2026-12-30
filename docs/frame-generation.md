@@ -79,7 +79,8 @@ Bot, where a frame took 12 to 15 ms to make. The snow level ran at 26 to 32. Now
 Measured with the real layer on a software driver, with the time of the graphics card and its second queue simulated:
 a game that needs 28 ms a frame ran at 31.6 FPS before and at 35.6 now, which is all it can do; one that needs 22 ms at
 40.9 and 45.2. The time between two shown frames varied by 1.3 ms before and 0.3 now, with a game of even speed, and by 3.3 and
-4.1 ms with an uneven one. Not run on the owner's PC yet.
+4.1 ms with an uneven one. On the owner's PC, in Astro Bot, the title screen then ran at 58 FPS
+with 12 to 14 ms for an extra frame, and in the levels it made no clear difference to the game's frame rate whether they were on.
 
 ## Checked before that run
 

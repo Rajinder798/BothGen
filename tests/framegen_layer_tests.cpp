@@ -252,6 +252,8 @@ int main() {
             std::this_thread::sleep_until(next);
         }
     };
+    program.MakeSwapchain({160, 96}); // A software driver may first compile what it runs
+    play(30, 40);
     program.MakeSwapchain({160, 96});
     play(30, 40);
     program.MakeSwapchain({97, 71}); // The window changed its size
@@ -282,12 +284,12 @@ int main() {
                     " frames made: " + lines[line]);
         Require(made == 0 || shown > game * more, "more frames shown: " + lines[line]);
     };
-    Require(lines.size() == 9, "nine log lines");
-    matches(1, 24, 30);
-    matches(3, 15, 20);
-    matches(5, 0, 0);
-    matches(7, 10, 20, 1.2); // Only the second half
-    Require(lines[8].starts_with("Frame generation is off"), lines[8]);
+    Require(lines.size() == 11, "eleven log lines");
+    matches(3, 24, 30);
+    matches(5, 15, 20);
+    matches(7, 0, 0);
+    matches(9, 10, 20, 1.2); // Only the second half
+    Require(lines[10].starts_with("Frame generation is off"), lines[10]);
     std::puts("Frame generation layer: all checks passed");
     return 0;
 }

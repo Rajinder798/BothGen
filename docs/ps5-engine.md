@@ -186,6 +186,14 @@ its real speed, and Sky Garden, played to its end afterwards, at 23.9 and 91%. T
 again about 8% faster in the middle of the turns that had no loading in them, although they needed half the texture reads. The reason was not the graphics card's work:
 frame generation let the game run no faster than about 31 to 36 FPS. See [frame generation](frame-generation.md).
 
+Thirteenth run, the same day, 1044 seconds, closed normally, with frame generation that no longer waits: three levels in one
+run. Sky Garden 24.1 FPS and 91% of its real speed, the snow level 24.8 and 94%, and a cave with mushrooms (`spin_drill_natural_cave`)
+28.8 and 97%. Turning the extra frames off made no clear difference any more: 1.1% slower in the middle of ten turns, from -13 to +27%. The title
+screen ran at 58 FPS with extra frames that took 12 to 14 ms each, which the old way could not do. The snow level was slower than in the
+run before (29.4), where it was played first: now it came after five minutes of Sky Garden, and the graphics card ran at 1,270 MHz and 86 degrees.
+Eight stops of more than half a second, all while levels changed or loaded. So heat decides the frame rate now. The game does not ask
+for the console's Power Saver mode, so the engine's `KYTY_POWER_SAVER` cannot help it. The owner accepts the softer picture of 1024x576.
+
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`

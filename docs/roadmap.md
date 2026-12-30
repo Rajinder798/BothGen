@@ -115,7 +115,9 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 - [ ] Stop the wait in the engine's memory collector (22% of its busiest thread) and measure the gain.
 - [ ] Measure the game's own settings for fewer shadows and simpler models, and keep those that look right.
 - [x] Play Astro Bot's first level to its end, with frame generation (17 to 25 FPS, twice that shown).
-- [ ] Hold 30 FPS in Astro Bot's first level.
+- [x] Run the game at its real speed below 60 FPS, and show frames when they are ready.
+- [x] Frame generation that does not limit the game.
+- [ ] Hold 30 FPS in Astro Bot's levels when the laptop is hot.
 - [ ] Test frame generation with this engine.
 - [ ] Try a second PS5 title.
 - [ ] Review licences before any build is shared.
