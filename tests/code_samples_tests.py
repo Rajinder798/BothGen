@@ -47,7 +47,7 @@ class CodeSamplesTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_it_finds_the_busy_thread_of_a_program_that_keeps_running(self):
-        python = Path(getattr(sys, "_base_executable", None) or sys.executable)
+        python = Path(getattr(sys, "_base_executable", None) or sys.executable).resolve()
         with mock.patch.object(code_samples, "WINDOW", 1.5), code_samples.record_code(self.work, python, wanted=True):
             process = subprocess.Popen([python, "-c", "import time\nend = time.time() + 7\nn = 0\n"
                                         "while time.time() < end: n += 1\nprint(n > 1000)"], stdout=subprocess.PIPE)
