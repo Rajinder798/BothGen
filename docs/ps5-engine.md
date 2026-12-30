@@ -242,7 +242,7 @@ it had started. It ran at about 20 FPS; in the last 12 seconds the frames took 5
 the physics (0xB5F8C3, a thread of the physics engine). So the lost object of the fourteenth run was a result and not the cause: the whole
 physics goes out of control in this level. A console always gives it steps of 1/60 of a second, and `astro-bot-clock.s` gives it up to 1/24.
 `research/ps5/astro-bot-physics-step.s` limits the step to 1/60 again, for the physics alone. That should keep it stable, as in the runs before the
-clock was changed, but it is not tested in the game yet. The price: below 60 FPS loose objects fall and roll slower than the rest of the game moves.
+clock was changed. The price: below 60 FPS loose objects fall and roll slower than the rest of the game moves.
 
 The seventeenth run (1,235 seconds, 30 December) played that level for 922 seconds, from its start to the world map, without a crash. The two runs
 before stopped in it after 14 and 60 seconds. One run is not proof, but the fix holds so far. The speed in the level:
