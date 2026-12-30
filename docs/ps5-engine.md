@@ -237,6 +237,13 @@ with the change for lost objects in place. The level of the crash was not played
 The cave ran at 28.8 FPS and 97% in the thirteenth run at 1024x576, so 1280x720 cost about 6% there. The two runs did not follow the same path. The
 graphics card was at 87 to 88 °C and ran at 1,237 MHz for four fifths of the run.
 
+Sixteenth run, the same day, 316 seconds, the same settings. **The game crashed again** in the level `spring_punch_sky_aztec`, 60 seconds after
+it had started. It ran at about 20 FPS; in the last 12 seconds the frames took 50, 150, 400 and at last 1,500 ms. The crash was in another part of
+the physics (0xB5F8C3, a thread of the physics engine). So the lost object of the fourteenth run was a result and not the cause: the whole
+physics goes out of control in this level. A console always gives it steps of 1/60 of a second, and `astro-bot-clock.s` gives it up to 1/24.
+`research/ps5/astro-bot-physics-step.s` limits the step to 1/60 again, for the physics alone. That should keep it stable, as in the runs before the
+clock was changed, but it is not tested in the game yet. The price: below 60 FPS loose objects fall and roll slower than the rest of the game moves.
+
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and
 `last-run.json` lists the median gain of each. `"after": 300` waits that many seconds first, and `"always": {...}`

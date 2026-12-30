@@ -298,6 +298,22 @@
       ]
     },
     {
+      "name": "Physics keeps the step of a console",
+      "note": "The physics was made for steps of 1/60 of a second. The longer steps of the game's clock are the likely cause of two crashes in one level. Loose objects move slower than the rest below 60 FPS. research/ps5/astro-bot-physics-step.s is the source.",
+      "memory": [
+        {
+          "offset": "74BE180",
+          "off": "00000000000000000000000000000000000000000000",
+          "on": "C5FA104308C5FA5D0505000000E9A84DC0F98988883C"
+        },
+        {
+          "offset": "10C2F35",
+          "off": "C5FA104308",
+          "on": "E946B23F06"
+        }
+      ]
+    },
+    {
       "name": "Code for the game's clock",
       "note": "Unused space behind the game's program. research/ps5/astro-bot-clock.s is the source.",
       "memory": [

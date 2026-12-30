@@ -6,7 +6,8 @@ on the laptop is updated for them.
 ## A. The level that crashed
 
 Start Astro Bot with the settings of the last run and play the new level with the Aztec buildings in the sky for at
-least 5 minutes. The first time a new level is slow while its shaders are built; let that pass.
+least 5 minutes. Its physics now gets the short steps of a console. Look at how loose things move, such as coins, balls
+and crates, and at whether Astro himself runs and jumps at the right speed.
 
 ## B. Astro Bot, two short sessions in the same level
 
