@@ -260,7 +260,7 @@ Three 3840x2160 images did not fit in video memory in this run and were kept in 
 ### Video memory: what is left to save
 
 From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
-[alielmorsy's port of Ghost of Yōtei](https://github.com/alielmorsy/yotei-port) (GPL-2.0, commit `17e815fd`). Nothing here is changed or tested yet.
+[alielmorsy's port of Ghost of Yōtei](https://github.com/alielmorsy/yotei-port) (GPL-2.0, commit `17e815fd`).
 
 - In the levels the engine used 2,920 to 3,220 MB; its plan allows 2,947.
 - 470 to 800 MB of that were images not used for more than 600 frames, most of them 3840x2160 targets written by the graphics card. `KYTY_VRAM_GC_FIX`
@@ -271,7 +271,19 @@ From the engine's memory reports of the thirteenth run (1,044 seconds) and from 
 - The author of the port measured on Windows that one operation on video memory takes about 15.7 ms while the card is busy. The port therefore keeps
   blocks of 64 MB, reuses large images, and prepares memory before the game draws (`db8c1fc6`, `7c8099c2`, `2de33fd7`).
 
-The order that makes sense: first move the old images out with only the bytes they still own, then let the pool keep images again.
+In the seventeenth run the old images were still 440 to 750 MB, and three 3840x2160 images went to the computer's memory because the card was full.
+
+`research/ps5/free-old-pictures.patch` (`KYTY_VRAM_GC_PARTIAL`, on for small cards) frees such an image once it is unused for 600 frames. The bytes it
+still owns first move to the buffer cache, with the same code the engine uses when a newer image takes an old one's place. At most one image goes
+every four frames. Depth images stay. The video memory file now says for each large old image why it is kept, and how many were freed.
+Tested on a software graphics card: after an image is freed and used again, every pixel of it and of the newer image is right. **Not tested in
+the game yet.** After this the pool can be allowed to keep images again.
+
+### Finding out what the game's own code does
+
+With a file named `record-code.txt` in the game's folder in `build/play`, `tools/code_samples.py` looks about forty times a second at the place in the
+code where each of the five busiest threads is, and writes the most frequent places to `ps5-code-samples.txt`. It keeps addresses only, no code or data
+of the game. This is for the part of the Aztec level that runs at 15 FPS while the graphics card is half idle.
 
 To compare such settings, put `ps5-speed-test.json` in the title's folder: `{"seconds": 8, "ways": {"name":
 {"KYTY_X": "1"}}}`. While the game runs the ways take turns, each between two turns of the usual settings, and

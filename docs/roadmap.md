@@ -120,7 +120,7 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 - [ ] Hold 30 FPS in Astro Bot's levels when the laptop is hot.
 - [x] Test frame generation with this engine.
 - [ ] Test the choice of upscaling, and sharpening.
-- [ ] Free the old 3840x2160 images that stay in video memory (470 to 800 MB), and reuse images instead of making new ones.
+- [ ] Free the old 3840x2160 images that stay in video memory (470 to 800 MB): written, to be tested in the game. Then reuse images instead of making new ones.
 - [ ] Try a second PS5 title.
 - [ ] Review licences before any build is shared.
 
