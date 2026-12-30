@@ -6,32 +6,42 @@ You choose a game folder that you dumped from your own console and press Play. B
 PS4 or a PS5 game, starts the right engine, picks settings that fit your graphics card, and keeps the saves
 of each game apart.
 
-> **Early testing. There is no download yet.** Two games have been tested, on one laptop. You can build it
-> from source for yourself. Engines and setup files may not be shared until the
-> [licence audit](docs/release-audit.md) is finished.
+> **Experimental. There is no download yet.** Two games have been tested, on one laptop. You can build it
+> from source for yourself. Finished engines and setup files are not shared until their
+> [licences](docs/release-audit.md) are sorted out.
 
 BothGen is not made or approved by Sony. It contains no games, firmware or keys, and nothing here decrypts
 games.
 
 ## What works today
 
-Measured on the owner's laptop: Intel i5-11400H, RTX 3050 Laptop with 4 GB, 16 GB of memory, Windows 11.
+Measured on the owner's laptop on 28 to 30 December 2026: Intel i5-11400H, RTX 3050 Laptop with 4 GB,
+16 GB of memory, Windows 11.
 
 | Game | Console | Result | Record |
 | --- | --- | --- | --- |
 | God of War III Remastered (CUSA01715) | PS4 | About 60 FPS in long sessions, or about 117 shown with frame generation. Saves load. Short stutters while an area loads. | [PS4 runs](docs/play-game.md) |
-| Astro Bot (PPSA21567, 01.019.000) | PS5 | **Not smooth enough to call playable.** Logos and title at 60 FPS, the opening at about 50, three levels at 24 to 29 on average, two of them played to their ends; about twice that shown with frame generation. | [PS5 runs](docs/ps5-engine.md) |
+| Astro Bot (PPSA21567, 01.019.000) | PS5 | **Can be played, but not smoothly everywhere.** About 30 FPS over whole sessions, the longest 41 minutes, and about 60 shown with frame generation. The world map runs at about 39 FPS, light levels at 30 to 50 and heavy ones at 25 to 27. | [PS5 runs](docs/ps5-engine.md) |
 
-No other commercial game has been tested, so please do not read this as a compatibility list. The next goal
-is Astro Bot at a steady 30 FPS.
+No other commercial game has been tested, so please do not read this as a compatibility list.
+
+**Known problems in Astro Bot**
+
+- One part of a level runs at about 15 FPS while the graphics card is half idle. The cause is not known yet.
+- The game stops for a moment about once every one to three minutes, loading included.
+- Below 60 FPS loose things such as balls and crates move slower than the rest of the game. That is the price of a
+  fix for a crash in the game's physics. The level that crashed has since been played to its end once.
+- After some minutes the laptop's heat slows the graphics card by about a quarter to a third.
 
 ## What the app does
 
 - **One window for both consoles**, for mouse, keyboard or controller. Covers come from the game's own files.
 - **Settings that fit small graphics cards.** The PS5 engine first stopped in Astro Bot's opening because 4 GB
-  of video memory was full. With this project's patch and settings it has since run for more than 20 minutes.
-- **Frame generation**, this project's own code. It shows a made frame between every two of the game. It is tested
-  with both games. [How it works](docs/frame-generation.md)
+  of video memory was full. This project's patches and settings keep it running.
+- **Upscaling and sharpening** for Astro Bot. The game makes a smaller picture and enlarges it: Quality 1280x720,
+  Balanced 1024x576 or Performance 768x432. Performance has not been played yet. This is not DLSS or FSR.
+- **Frame generation**, this project's own code, for both engines. It shows a made frame between every two of the
+  game. The game itself does not run faster. [How it works](docs/frame-generation.md)
 - **Copies of your saves** before a session, a list of sessions with frame rate and freezes, and keys you can change.
 - **Engine updates** from the app when it runs from the project folder.
 
@@ -74,12 +84,21 @@ programs. They are separate from the engines above; see [development](docs/devel
 
 ## What comes next
 
-1. A steady 30 FPS in Astro Bot. The graphics card and its heat are the limit now.
-2. Upscaling: Astro Bot has a choice of three sizes and sharpening, which are being tested. Then the PS4 engine.
-3. More games, and tests on other people's PCs.
-4. The licence audit, and then a setup that can be shared.
+1. A steady 30 FPS in Astro Bot: freeing old pictures that fill the video memory, and finding the cause of the 15 FPS part.
+2. A first experimental release of the source.
+3. A setup file with the app and the PS4 engine, when its sources and licence texts are complete.
+4. The PS5 engine in that setup. KytyPS5 is under GPL-2.0-only and includes a library under Apache-2.0, so its authors
+   have to say first how a finished build may be shared. Building it on your own PC is not affected.
+5. More games, tests on other PCs, and upscaling for the PS4 engine.
 
 There are no dates, and some games may never run well on a 4 GB card.
+
+## Help with testing
+
+Results from other PCs are the most useful thing right now, above all from other graphics cards.
+[Open an issue](https://github.com/Rajinder798/BothGen/issues/new) with your processor, graphics card and memory, the
+game's title ID and version, and what happened. Attach `last-run.json` from `build/play/<title ID>/`. Look through it
+first: it holds folder names from your PC.
 
 ## Documentation
 
