@@ -257,6 +257,22 @@ In the slow part the game's clock reaches its longest step (1/24), so the game r
 Whether the shorter physics steps have a part in the slowness there is not known: no earlier run came this far.
 Three 3840x2160 images did not fit in video memory in this run and were kept in the computer's memory, which is much slower.
 
+The eighteenth run (2,053 seconds, the same engine) averaged 33.2 FPS with 13 freezes. It played the level again for 352 seconds. The slow part came
+200 seconds after its start and lasted about 110 seconds; in the seventeenth run it came after about 285 seconds. So it belongs to a place in the level.
+
+The nineteenth run (794 seconds) was the first with `free-old-pictures.patch`. It closed normally. The slow part of the level was not reached.
+
+| | Before (seventeenth run) | With the patch |
+|---|---|---|
+| Old images left on the card in the levels | 440 to 750 MB | 215 to 340 MB |
+| Images put in the computer's memory because the card was full | 3 | 0 |
+| Freezes of 0.2 seconds or more, loading included | 13 in 1,235 seconds | 4 in 794 seconds |
+| First 240 seconds of the Aztec level | 23 to 24 FPS at about 1,630 MHz | 23.2 FPS at about 1,250 MHz |
+
+The patch freed 59 images that had lost a part of their bytes (2,209 MB in all) and moved 1,225 MB; none failed. The graphics card was much slower from heat in this
+run, so the frame rates cannot be compared directly. What is left are depth images (about 140 MB) and images that still own most of their bytes.
+Of the runs before, the eighteenth had fewer freezes than the seventeenth too, so one run does not prove the difference in freezes.
+
 ### Video memory: what is left to save
 
 From the engine's memory reports of the thirteenth run (1,044 seconds) and from reading the source of
@@ -276,8 +292,8 @@ In the seventeenth run the old images were still 440 to 750 MB, and three 3840x2
 `research/ps5/free-old-pictures.patch` (`KYTY_VRAM_GC_PARTIAL`, on for small cards) frees such an image once it is unused for 600 frames. The bytes it
 still owns first move to the buffer cache, with the same code the engine uses when a newer image takes an old one's place. At most one image goes
 every four frames. Depth images stay. The video memory file now says for each large old image why it is kept, and how many were freed.
-Tested on a software graphics card: after an image is freed and used again, every pixel of it and of the newer image is right. **Not tested in
-the game yet.** After this the pool can be allowed to keep images again.
+Tested on a software graphics card: after an image is freed and used again, every pixel of it and of the newer image is right. It has been
+played once, see the nineteenth run. After this the pool can be allowed to keep images again.
 
 ### Finding out what the game's own code does
 
