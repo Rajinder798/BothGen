@@ -1,0 +1,397 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e0209991..5ea0191c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1048,6 +1048,9 @@ target_link_libraries(shader_code_snapshot_tests xxhash)
+ target_include_directories(shader_code_snapshot_tests PRIVATE ${inc_headers})
+ 
+ # KYTY_VRAM_GC_BUDGET: the budget-relative collection marks (graphics/host_gpu/vramBudget.h).
++add_executable(pointer_reads_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PointerReadsTests.cpp")
++target_include_directories(pointer_reads_tests PRIVATE "${KYTY_SOURCE_DIR}")
++
+ add_executable(vram_budget_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VramBudgetTests.cpp")
+ target_include_directories(vram_budget_tests PRIVATE "${KYTY_SOURCE_DIR}")
+ 
+@@ -1815,6 +1818,7 @@ if(BUILD_TESTING)
+ 	set_tests_properties(pipeline_prefetch_draw_run PROPERTIES
+ 		ENVIRONMENT "KYTY_PIPELINE_PREFETCH=1;KYTY_DRAW_RUN=exit;KYTY_PIPELINE_COLD_SALT=128"
+ 		TIMEOUT 180)
++	add_test(NAME pointer_reads COMMAND $<TARGET_FILE:pointer_reads_tests>)
+ 	add_test(NAME vram_budget COMMAND $<TARGET_FILE:vram_budget_tests>)
+ 	add_test(NAME device_compat COMMAND $<TARGET_FILE:device_compat_tests>)
+ 	add_test(NAME common COMMAND $<TARGET_FILE:common_tests>)
+@@ -3031,6 +3035,7 @@ if(BUILD_TESTING)
+ 		pipeline_snapshot_tests
+ 		pipeline_list_tests
+ 		pipeline_list_game_files_tests
++		pointer_reads_tests
+ 		vram_budget_tests
+ 		device_compat_tests
+ 		shader_precompile_tests
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+index c9fef5ce..51b3eee4 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.cpp
+@@ -385,6 +385,9 @@ Live::Switch g_fault_page_lift("KYTY_FAULT_PAGE_LIFT", Live::ParseDefaultOff);
+ // Garden on a 4 GB card, whose usage stays above the collectors' mark.
+ Live::Switch g_gc_no_wait("KYTY_GC_NO_WAIT", Live::ParseDefaultOn);
+ 
++// KYTY_GC_KEEP_POINTER_READS (live, default on; 0 = off): see pointerReads.h.
++Live::Switch g_gc_keep_pointer_reads("KYTY_GC_KEEP_POINTER_READS", Live::ParseDefaultOn);
++
+ // KYTY_ASYNC_DRAIN counts (BufferCache::AsyncDrainEnabled).
+ namespace {
+ struct AsyncDrainStats {
+@@ -6625,7 +6628,8 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
+ 	m_lru_cache.ForEachItemBelow(limit_tick, [&](BufferId id) {
+ 		const auto& buffer = m_slot_buffers[id];
+ 		if (!buffer.is_deleted && !KeptOutOfCollection(buffer.Size()) &&
+-		    !m_gpu_modified_ranges.Intersects(buffer.CpuAddress(), buffer.Size())) {
++		    !m_gpu_modified_ranges.Intersects(buffer.CpuAddress(), buffer.Size()) &&
++		    !KeptForPointerReads(buffer)) {
+ 			candidates.push_back(id);
+ 		}
+ 		return ++scanned >= 4096 || candidates.size() >= 64;
+@@ -6653,11 +6657,23 @@ void BufferCache::RetireUnusedBuffers(uint64_t frame, uint64_t min_age) {
+ 		}
+ 		m_idle_freed_bytes += buffer.Size();
+ 		m_idle_freed++;
++		m_pointer_reads.Collected(buffer.CpuAddress(), buffer.Size(), frame);
+ 		m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
+ 		DeleteBuffer(id);
+ 	}
+ }
+ 
++// Above the budget by an eighth nothing is kept: running out of memory is worse.
++bool BufferCache::KeptForPointerReads(const Buffer& buffer) {
++	if (!g_gc_keep_pointer_reads.On()) {
++		return false;
++	}
++	if (m_budget_trigger != 0 && m_total_used_memory >= m_budget_trigger + m_budget_trigger / 8) {
++		return false;
++	}
++	return m_pointer_reads.Keeps(buffer.CpuAddress(), buffer.Size(), m_memory_tracker.Frame());
++}
++
+ void BufferCache::RunGarbageCollector() {
+ 	MaintainHotPages();
+ 	const auto tick = m_gc_tick++;
+@@ -6735,6 +6751,9 @@ void BufferCache::RunGarbageCollector() {
+ 		if (!settled && ReadbackPendingOnPagesOf(buffer)) {
+ 			return false;
+ 		}
++		if (KeptForPointerReads(buffer)) {
++			return false;
++		}
+ 		m_memory_tracker.ValidateGpuDirtyOwnership(m_gpu_modified_ranges, buffer.CpuAddress(),
+ 		                                           buffer.Size(), "garbage collection");
+ 		const bool dirty = m_memory_tracker.IsRegionGpuModified(buffer.CpuAddress(), buffer.Size());
+@@ -6745,6 +6764,7 @@ void BufferCache::RunGarbageCollector() {
+ 			EXIT_IF(!DownloadBufferMemory(buffer, buffer.CpuAddress(), buffer.Size()));
+ 			dirty_buffers.push_back(id);
+ 		} else {
++			m_pointer_reads.Collected(buffer.CpuAddress(), buffer.Size(), frame);
+ 			m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
+ 			DeleteBuffer(id);
+ 			Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferEvictions);
+@@ -6803,6 +6823,7 @@ void BufferCache::RunGarbageCollector() {
+ 					kept++;
+ 					continue;
+ 				}
++				m_pointer_reads.Collected(buffer->CpuAddress(), buffer->Size(), m_memory_tracker.Frame());
+ 				m_memory_tracker.UntrackMemory(buffer->CpuAddress(), buffer->Size());
+ 				DeleteBuffer(id);
+ 				Common::DebugCounters::Add(Common::DebugCounters::Counter::BufferEvictions);
+@@ -6825,6 +6846,7 @@ void BufferCache::RunGarbageCollector() {
+ 		    m_gpu_modified_ranges.Intersects(buffer.CpuAddress(), buffer.Size())) {
+ 			EXIT("BufferCache: garbage collection retained GPU ownership\n");
+ 		}
++		m_pointer_reads.Collected(buffer.CpuAddress(), buffer.Size(), frame);
+ 		m_memory_tracker.UntrackMemory(buffer.CpuAddress(), buffer.Size());
+ 		Unregister(id);
+ 		m_slot_buffers.erase(id);
+@@ -6939,6 +6961,15 @@ void BufferCache::ReportVram() {
+ 	                static_cast<unsigned long long>(m_gc_tick),
+ 	                static_cast<unsigned long long>(m_idle_frames), ToMiB(m_idle_freed_bytes),
+ 	                static_cast<unsigned long long>(m_idle_freed));
++	const auto& reads = m_pointer_reads.Counts();
++	VramStats::Line("data read through pointers (KYTY_GC_KEEP_POINTER_READS %s): removed as unused %llu buffers / "
++	                "%.1f MiB | missing when read %llu ranges / %.2f MiB, of them removed just before %llu / %.2f "
++	                "MiB | kept %llu times, %.1f MiB on the list (all since the start)",
++	                g_gc_keep_pointer_reads.On() ? "on" : "off", static_cast<unsigned long long>(reads.collected),
++	                ToMiB(reads.collected_bytes), static_cast<unsigned long long>(reads.faults),
++	                ToMiB(reads.fault_bytes), static_cast<unsigned long long>(reads.missed),
++	                ToMiB(reads.missed_bytes), static_cast<unsigned long long>(reads.kept),
++	                ToMiB(m_pointer_reads.KeptBytes(frame)));
+ }
+ 
+ void BufferCache::ProcessFaultBuffer(const std::vector<std::pair<uint64_t, uint64_t>>& mapped) {
+@@ -7472,6 +7503,7 @@ uint64_t BdaHeapLimit() {
+ } // namespace
+ 
+ void BufferCache::NoteBdaFault(uint64_t vaddr, uint64_t size) {
++	m_pointer_reads.Fault(vaddr, size, m_memory_tracker.Frame());
+ 	if (!BdaHeapsEnabled() || size == 0) {
+ 		return;
+ 	}
+diff --git a/src/graphics/host_gpu/renderer/cache/bufferCache.h b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+index 50ddc4dc..33442117 100644
+--- a/src/graphics/host_gpu/renderer/cache/bufferCache.h
++++ b/src/graphics/host_gpu/renderer/cache/bufferCache.h
+@@ -10,6 +10,7 @@
+ #include "graphics/host_gpu/rangeSet.h"
+ #include "graphics/host_gpu/renderer/cache/faultManager.h"
+ #include "graphics/host_gpu/renderer/cache/multiLevelPageTable.h"
++#include "graphics/host_gpu/renderer/cache/pointerReads.h"
+ #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
+ #include "graphics/host_gpu/renderer/cache/streamCopyMemo.h"
+ #include "graphics/host_gpu/writeTickMap.h"
+@@ -583,6 +584,8 @@ public:
+ 	[[nodiscard]] BdaTagTotals GetBdaTagTotals() const;
+ 	inline static BdaTagHops s_tag_hops; // KYTY_BDA_ACCESS_TAGS diagnostics (above the class)
+ 	void               RunGarbageCollector();
++	// The game unmapped this memory (KYTY_GC_KEEP_POINTER_READS).
++	void               ForgetPointerReads(uint64_t vaddr, uint64_t size) { m_pointer_reads.Forget(vaddr, size); }
+ 	// KYTY_VRAM_STATS report lines (vramStats.h): guest buffers by age, the largest buffers of
+ 	// every kind, the guest address span they cover, the GC thresholds (GPU thread).
+ 	void               ReportVram();
+@@ -1483,6 +1486,8 @@ private:
+ 	// KYTY_VRAM_PRESSURE_BUFFER_FRAMES=K: the same with K frames replaces the submission-age
+ 	// collection above the trigger. m_frame_ticks: the GC tick each recent frame began at.
+ 	void                                              RetireUnusedBuffers(uint64_t frame, uint64_t min_age);
++	[[nodiscard]] bool                                KeptForPointerReads(const Buffer& buffer);
++	PointerReads                                      m_pointer_reads; // pointerReads.h; GPU thread
+ 	uint64_t                                          m_idle_frames      = 0;
+ 	uint64_t                                          m_idle_next_frame  = 0;
+ 	uint64_t                                          m_idle_freed       = 0;
+diff --git a/src/graphics/host_gpu/renderer/cache/pointerReads.h b/src/graphics/host_gpu/renderer/cache/pointerReads.h
+new file mode 100644
+index 00000000..6473bb87
+--- /dev/null
++++ b/src/graphics/host_gpu/renderer/cache/pointerReads.h
+@@ -0,0 +1,136 @@
++#ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_CACHE_POINTERREADS_H_
++#define EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_CACHE_POINTERREADS_H_
++
++#include <algorithm>
++#include <cstdint>
++#include <iterator>
++#include <map>
++
++// KYTY_GC_KEEP_POINTER_READS: guest memory that shaders read through device addresses.
++//
++// The buffer collectors free what no draw or dispatch bound for some time, but a shader that reads a
++// buffer through its address binds nothing, so such a buffer looks unused. Freed, the next read of it
++// returns zeros until the fault it reports has brought the buffer back, a frame or more later: things
++// vanish or flicker for as long as video memory is short and the collector runs. A reported fault tells
++// that its pages are read this way. They are remembered here, and the collectors leave the buffers over
++// them alone for KeepFrames frames, or for good when the collector had freed them before.
++namespace Libs::Graphics {
++
++class PointerReads {
++	struct Range {
++		uint64_t end   = 0;
++		uint64_t value = 0; // the frame of the collection, or the last one to keep the range for
++	};
++	using Ranges = std::map<uint64_t, Range>; // by their begin, without overlaps
++	// The first range that ends after `begin`.
++	static Ranges::iterator First(Ranges& ranges, uint64_t begin) {
++		auto it = ranges.upper_bound(begin);
++		return it != ranges.begin() && std::prev(it)->second.end > begin ? std::prev(it) : it;
++	}
++
++public:
++	static constexpr uint64_t KeepFrames   = 7200;
++	static constexpr uint64_t RecentFrames = 600; // a fault this soon after the collection was its doing
++	static constexpr uint64_t Forever      = UINT64_MAX;
++	static constexpr size_t   MaxRanges    = 8192;
++
++	struct Totals {
++		uint64_t collected       = 0; // buffers the collector freed
++		uint64_t collected_bytes = 0;
++		uint64_t faults          = 0; // ranges read through an address without a buffer
++		uint64_t fault_bytes     = 0;
++		uint64_t missed          = 0; // of these: the collector had freed them just before
++		uint64_t missed_bytes    = 0;
++		uint64_t kept            = 0; // times a buffer was left alone
++	};
++
++	void Collected(uint64_t vaddr, uint64_t size, uint64_t frame) {
++		m_totals.collected++;
++		m_totals.collected_bytes += size;
++		Add(m_collected, vaddr, vaddr + size, frame);
++		if (m_collected.size() > MaxRanges) {
++			std::erase_if(m_collected, [&](const auto& entry) { return entry.second.value + RecentFrames < frame; });
++		}
++		if (m_collected.size() > MaxRanges) {
++			m_collected.clear();
++		}
++	}
++
++	void Fault(uint64_t vaddr, uint64_t size, uint64_t frame) {
++		const auto* last   = Find(m_collected, vaddr, vaddr + size);
++		const bool  missed = last != nullptr && last->value + RecentFrames >= frame;
++		m_totals.faults++;
++		m_totals.fault_bytes += size;
++		if (missed) {
++			m_totals.missed++;
++			m_totals.missed_bytes += size;
++		}
++		if (m_reads.size() > MaxRanges) {
++			std::erase_if(m_reads, [&](const auto& entry) { return entry.second.value < frame; });
++		}
++		if (m_reads.size() <= MaxRanges) {
++			Add(m_reads, vaddr, vaddr + size, missed ? Forever : frame + KeepFrames);
++		}
++	}
++
++	// Whether the collector must leave [vaddr, vaddr + size) alone.
++	[[nodiscard]] bool Keeps(uint64_t vaddr, uint64_t size, uint64_t frame) {
++		for (auto it = First(m_reads, vaddr); it != m_reads.end() && it->first < vaddr + size; ++it) {
++			if (it->second.value >= frame) {
++				m_totals.kept++;
++				return true;
++			}
++		}
++		return false;
++	}
++
++	// The memory is the game's no more: whatever comes there next starts anew.
++	void Forget(uint64_t vaddr, uint64_t size) {
++		Cut(m_reads, vaddr, vaddr + size);
++		Cut(m_collected, vaddr, vaddr + size);
++	}
++
++	[[nodiscard]] const Totals& Counts() const noexcept { return m_totals; }
++	[[nodiscard]] uint64_t      KeptBytes(uint64_t frame) const {
++        uint64_t bytes = 0;
++        for (const auto& [begin, range]: m_reads) {
++            bytes += range.value >= frame ? range.end - begin : 0;
++        }
++        return bytes;
++	}
++
++private:
++	static const Range* Find(Ranges& ranges, uint64_t begin, uint64_t end) {
++		const auto it = First(ranges, begin);
++		return it != ranges.end() && it->first < end ? &it->second : nullptr;
++	}
++	static void Cut(Ranges& ranges, uint64_t begin, uint64_t end) {
++		for (auto it = First(ranges, begin); it != ranges.end() && it->first < end;) {
++			const auto first = it->first;
++			const auto range = it->second;
++			it               = ranges.erase(it);
++			if (first < begin) {
++				ranges.emplace(first, Range {begin, range.value});
++			}
++			if (range.end > end) {
++				ranges.emplace(end, range);
++			}
++		}
++	}
++	static void Add(Ranges& ranges, uint64_t begin, uint64_t end, uint64_t value) {
++		// A longer promise over a part of it stays: the parts are then kept as long as the longest.
++		for (auto it = First(ranges, begin); it != ranges.end() && it->first < end; ++it) {
++			value = std::max(value, it->second.value);
++		}
++		Cut(ranges, begin, end);
++		ranges.emplace(begin, Range {end, value});
++	}
++
++	Ranges m_reads;
++	Ranges m_collected;
++	Totals m_totals;
++};
++
++} // namespace Libs::Graphics
++
++#endif /* EMULATOR_SRC_GRAPHICS_HOST_GPU_RENDERER_CACHE_POINTERREADS_H_ */
+diff --git a/src/graphics/host_gpu/renderer/renderContext.cpp b/src/graphics/host_gpu/renderer/renderContext.cpp
+index e95b4a4c..917167d0 100644
+--- a/src/graphics/host_gpu/renderer/renderContext.cpp
++++ b/src/graphics/host_gpu/renderer/renderContext.cpp
+@@ -678,6 +678,7 @@ void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size) {
+ 			}
+ 		}
+ 		m_buffer_cache.DropLivePages(vaddr, size); // KYTY_BDA_LIVE_PAGES (I-L2)
++		m_buffer_cache.ForgetPointerReads(vaddr, size);
+ 		m_buffer_cache.InvalidateMemory(vaddr, size);
+ 		m_texture_cache.UnmapMemory(vaddr, size);
+ 		m_bindless_table.UnwatchRange(vaddr, size);
+diff --git a/tests/PointerReadsTests.cpp b/tests/PointerReadsTests.cpp
+new file mode 100644
+index 00000000..4c2aa9de
+--- /dev/null
++++ b/tests/PointerReadsTests.cpp
+@@ -0,0 +1,71 @@
++// graphics/host_gpu/renderer/cache/pointerReads.h: which buffers the collector must leave alone.
++#include "graphics/host_gpu/renderer/cache/pointerReads.h"
++
++#include <cstdio>
++#include <random>
++#include <vector>
++
++using Libs::Graphics::PointerReads;
++
++namespace {
++int  failures = 0;
++void Check(bool ok, const char* what) {
++	if (!ok) {
++		std::printf("failed: %s\n", what);
++		failures++;
++	}
++}
++} // namespace
++
++int main() {
++	constexpr uint64_t Page = 0x4000;
++	{
++		PointerReads reads;
++		Check(!reads.Keeps(0x100000, Page, 1), "nothing is kept at first");
++		reads.Fault(0x100000, Page, 10); // never collected: read this way for the first time
++		Check(reads.Keeps(0x0f0000, 0x20000, 11), "a buffer over the page is kept");
++		Check(!reads.Keeps(0x104000, Page, 11), "its neighbour is not");
++		Check(!reads.Keeps(0x0fc000, Page, 11), "nor the one before");
++		Check(!reads.Keeps(0x100000, Page, 11 + PointerReads::KeepFrames), "not without an end");
++		Check(reads.Counts().faults == 1 && reads.Counts().missed == 0, "no fault of the collector");
++	}
++	{
++		PointerReads reads;
++		reads.Collected(0x200000, 8 * Page, 100);
++		reads.Fault(0x208000, Page, 130);
++		Check(reads.Counts().missed == 1 && reads.Counts().missed_bytes == Page, "the collector's doing");
++		Check(reads.Keeps(0x208000, Page, 1'000'000), "kept for good");
++		Check(!reads.Keeps(0x200000, Page, 131), "only the page that was read");
++		reads.Forget(0x208000, Page);
++		Check(!reads.Keeps(0x208000, Page, 131), "until the game gives the memory back");
++		reads.Fault(0x200000, Page, 100 + PointerReads::RecentFrames + 1);
++		Check(reads.Counts().missed == 1, "long after the collection: the game's own new use");
++	}
++	{
++		// Against a plain table of pages, with overlapping ranges in every way.
++		PointerReads          reads;
++		std::vector<uint64_t> until(64, 0);
++		std::mt19937          random(7);
++		for (uint64_t frame = 1; frame < 20000; frame++) {
++			const uint64_t first = random() % 60, count = 1 + random() % 4;
++			if (random() % 3 != 0) {
++				reads.Fault(first * Page, count * Page, frame);
++				uint64_t value = frame + PointerReads::KeepFrames;
++				for (uint64_t i = 0; i < count; i++) value = std::max(value, until[first + i]);
++				for (uint64_t i = 0; i < count; i++) until[first + i] = std::max(until[first + i], value);
++			} else {
++				reads.Forget(first * Page, count * Page);
++				for (uint64_t i = 0; i < count; i++) until[first + i] = 0;
++			}
++			const uint64_t at = random() % 60, pages = 1 + random() % 4, later = frame + random() % 9000;
++			bool           wanted = false;
++			for (uint64_t i = 0; i < pages; i++) wanted |= until[at + i] >= later;
++			if (reads.Keeps(at * Page, pages * Page, later) != wanted) {
++				Check(false, "the same as the table of pages");
++				break;
++			}
++		}
++	}
++	std::printf(failures == 0 ? "pointer reads: ok\n" : "pointer reads: %d failures\n", failures);
++	return failures == 0 ? 0 : 1;
++}

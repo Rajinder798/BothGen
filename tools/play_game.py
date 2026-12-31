@@ -88,9 +88,7 @@ PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_T
                   "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64",
                   # In Astro Bot 700 MB of pictures the game had stopped using stayed on the card.
                   # Most of them had lost a part of their memory to newer ones: this project's patch frees those too.
-                  "KYTY_VRAM_GC_FIX": "1", "KYTY_VRAM_GC_PARTIAL": "1",
-                  # The card is always short of memory here, so the engine kept no image for the next of its kind.
-                  "KYTY_NATIVE_IMAGE_POOL_KEEP_MB": "64"}
+                  "KYTY_VRAM_GC_FIX": "1", "KYTY_VRAM_GC_PARTIAL": "1"}
 # Changes to one version of a game in memory, for the same cards. The game's files stay as they are.
 PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_CHANGES = "ps5-game-changes.json"  # The changes for the chosen upscaling, as the engine gets them
@@ -696,6 +694,26 @@ def summarize_gpu(path):
                 highest_temperature_c=round(max(heat)))
 
 
+# What goes between the PC's memory and the card: a lot of it means the game's data does not fit on the card.
+TRANSFER_LOG, TRANSFER_QUERY = "gpu-transfers.txt", ("dmon", "-s", "t", "-d", "2")
+
+
+def record_transfers(path):
+    tool = shutil.which("nvidia-smi")
+    return record_gpu(path, [tool, *TRANSFER_QUERY] if tool else None)
+
+
+def summarize_transfers(path):
+    """MB a second to and from the card, from lines of its number and both; None without samples."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else ()
+    rows = [[int(value) for value in line.split()[1:3]] for line in lines if re.fullmatch(r"\s*\d+\s+\d+\s+\d+\s*", line)]
+    if not rows:
+        return None
+    to_card, from_card = zip(*rows)
+    return dict(samples=len(rows), to_card_average=round(statistics.mean(to_card)), to_card_highest=max(to_card),
+                from_card_average=round(statistics.mean(from_card)), from_card_highest=max(from_card))
+
+
 CPU_LOG = "cpu.csv"
 # The first is the speed now against the processor's rated speed, which the last one gives in MHz. The PS5
 # engine keeps the core of logical processors 2 and 3 for its busiest thread.
@@ -1068,7 +1086,8 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
     for name in (GPU_LOG, PS5_FRAMES, PS5_VIDEO_MEMORY):
         (work / name).unlink(missing_ok=True)
     settings, free = {**changes, **ps5_settings(engine, game["title_id"], work)}, memory()
-    with record_gpu(work / GPU_LOG), record_cpu(work / CPU_LOG), ps5_speed_test(work, settings) as live, \
+    with record_gpu(work / GPU_LOG), record_transfers(work / TRANSFER_LOG), record_cpu(work / CPU_LOG), \
+            ps5_speed_test(work, settings) as live, \
             environment({**settings, **live}), frame_generation(work, extra_frames), \
             code_samples.record_code(work, Path(engine)), log.open("wb") as output:
         code = runner(command, cwd=work, stdout=output, stderr=subprocess.STDOUT).returncode
@@ -1079,7 +1098,8 @@ def play_ps5(game, engine, state, fullscreen=False, fps=None, runner=subprocess.
                   upscaling=dict(choice=upscaling, size=sizes[upscaling], sharpening="KYTY_PRESENT_SHARPEN" in changes)
                   if sizes else None,
                   seconds=round(time.monotonic() - began, 1), exit_code=code & 0xFFFFFFFF,
-                  crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG), cpu=summarize_cpu(work / CPU_LOG),
+                  crashed=code != 0, gpu=summarize_gpu(work / GPU_LOG),
+                  transfers=summarize_transfers(work / TRANSFER_LOG), cpu=summarize_cpu(work / CPU_LOG),
                   power=power(), speed_test=summarize_speed_test(work, log),
                   **summarize_ps5(log))
     return finish(work, report)

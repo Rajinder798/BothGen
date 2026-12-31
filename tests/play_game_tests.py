@@ -579,6 +579,13 @@ class PlayGameTests(unittest.TestCase):
             pass  # A tool that cannot start must not stop the game.
         self.assertIsNone(play_game.summarize_gpu(path))
 
+    def test_transfers_to_the_card_are_read_from_the_driver_tools_table(self):
+        path = self.root / "gpu-transfers.txt"
+        self.assertIsNone(play_game.summarize_transfers(path))
+        path.write_text("# gpu  rxpci  txpci \n# Idx   MB/s   MB/s \n    0    100     20 \n    0      -      - \n    0   3000     40 \n    0 5")
+        self.assertEqual(play_game.summarize_transfers(path), dict(
+            samples=2, to_card_average=1550, to_card_highest=3000, from_card_average=30, from_card_highest=40))
+
     def test_processor_speed_is_sampled_while_the_game_runs(self):
         path, rows = self.root / "cpu.csv", [[100.0, 90.0, 50.0, 100.0, 2688.0], None, [150.0, 60.0, 70.0, 80.0, 2688.0]]
         with play_game.record_cpu(path, lambda: lambda: rows.pop(0) if rows else None, every=0.01):

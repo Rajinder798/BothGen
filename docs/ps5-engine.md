@@ -313,11 +313,25 @@ every four frames. Depth images stay. The video memory file now says for each la
 Tested on a software graphics card: after an image is freed and used again, every pixel of it and of the newer image is right. It has been
 played once, see the nineteenth run.
 
-`research/ps5/reuse-pictures.patch` (`KYTY_NATIVE_IMAGE_POOL_KEEP_MB`, 64 on small cards) lets the pool keep images of up to 4 MB while memory is
-short. It keeps none once the engine uses an eighth more than its plan. The video memory file now also lists how many images and memory blocks the
-driver made and removed since the last report, how many images were reused, and how long that took. In the twenty-first run up to about 1,000 images
-were made in ten seconds, mostly small ones, so the gain may be small; these times should show it. Tested on a software graphics card: small images
-come back, large ones do not, and the limit holds. Not played yet.
+`research/ps5/reuse-pictures.patch` (`KYTY_NATIVE_IMAGE_POOL_KEEP_MB`) lets the pool keep images of up to 4 MB while memory is short. The video
+memory file also lists how many images and memory blocks the driver made and removed since the last report, how many images were reused, and how long
+that took. **It did not help**, so it is off (0): in the twenty-second run, 34 turns with and without it differed by 0.2%, and making and removing
+images mostly took under 10 ms in ten seconds. The highest was about 110 ms, with 380 ms for memory blocks, while a level loaded.
+
+### The twenty-second run: the whole Aztec level
+
+785 seconds with nine patches, the first with this project's own shader check: no crash, 32.7 frames a second on average, about 26 in
+`spring_punch_sky_aztec` from start to end, three freezes, two of them at loading. The part that ran at 15 with the card half idle did not show up; the card was
+busy 97 to 99% of nearly the whole level, at 86 to 88 °C and 1,237 MHz (about 1,890 when cool). The player saw graphics that came late and flickered.
+
+Two findings in the video memory file:
+
+- One 293 MB buffer of game data lies in the PC's memory from the loading of the world map on, because video memory was full then. It is used in
+  nearly every frame and never moves back. `gpu-transfers.txt` now records what goes between the PC's memory and the card, to see what that costs.
+- Above the planning budget the engine frees buffers that nothing bound for 10 to 20 frames. It cannot see reads through pointers, so it can free data
+  that is in use; the next read gives zeros until the data is back. `research/ps5/keep-pointer-reads.patch` (`KYTY_GC_KEEP_POINTER_READS`) remembers
+  what is read this way and leaves it alone, except when memory is nearly out. The file counts how often data was missing, and how
+  often it had just been removed. Its logic is tested; whether this is the flicker is not known yet.
 
 ### Finding out what the game's own code does
 

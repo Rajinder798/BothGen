@@ -121,11 +121,13 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 - [x] Test frame generation with this engine.
 - [ ] Test the choice of upscaling, and sharpening.
 - [x] Free the old 3840x2160 images that stay in video memory. In the first run 215 to 340 MB were left, before 440 to 750.
-- [ ] Reuse images in video memory instead of making new ones. Built for small images, not played yet.
+- [x] Reuse images in video memory instead of making new ones. Built and played: no gain, switched off.
+- [ ] Find the cause of late and flickering graphics in Astro Bot. First suspect: game data freed while still read through pointers.
+- [ ] Bring the 293 MB of game data that lies in the PC's memory back to the card, if the transfers show that it matters.
 - [ ] Find why the start of Sky Garden runs at 17 FPS, and one part of the Aztec level at 15.
 - [ ] Try a second PS5 title.
 - [ ] Review licences before any build is shared.
-  - [x] Take SPIRV-Tools and OpenXR out of the PS5 engine. Not played yet.
+  - [x] Take SPIRV-Tools and OpenXR out of the PS5 engine. Played for 13 minutes without a problem of its own in the log.
   - [ ] Vulkan headers for the PS5 engine under terms that fit GPL-2.0.
   - [ ] FFmpeg's sources and settings, licence texts, and the check of every remaining part.
 
