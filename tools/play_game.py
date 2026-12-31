@@ -88,7 +88,9 @@ PS5_SMALL_CARD = {"KYTY_TEXTURE_REDUCE": "2", "KYTY_VMA_BLOCK_MB": "64", "KYTY_T
                   "KYTY_NATIVE_IMAGE_POOL_MB": "128", "KYTY_TILER_SCRATCH_POOL_MB": "64",
                   # In Astro Bot 700 MB of pictures the game had stopped using stayed on the card.
                   # Most of them had lost a part of their memory to newer ones: this project's patch frees those too.
-                  "KYTY_VRAM_GC_FIX": "1", "KYTY_VRAM_GC_PARTIAL": "1"}
+                  "KYTY_VRAM_GC_FIX": "1", "KYTY_VRAM_GC_PARTIAL": "1",
+                  # The card is always short of memory here, so the engine kept no image for the next of its kind.
+                  "KYTY_NATIVE_IMAGE_POOL_KEEP_MB": "64"}
 # Changes to one version of a game in memory, for the same cards. The game's files stay as they are.
 PS5_PATCHES = ROOT / "config/ps5-patches"
 PS5_CHANGES = "ps5-game-changes.json"  # The changes for the chosen upscaling, as the engine gets them

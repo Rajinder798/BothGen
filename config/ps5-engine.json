@@ -48,6 +48,12 @@
       "path": "research/ps5/free-old-pictures.patch",
       "sha256": "c2fb8061a670059616dc7bf4f03be3d3a8f7df0593383d54882fd95572c432eb",
       "expected_tree": "c2da50a3768b97bf84812b4a50ed6feb75621cc0"
+    },
+    {
+      "purpose": "Keep small images for the next of their kind while video memory is short, and time the driver's work on images and memory",
+      "path": "research/ps5/reuse-pictures.patch",
+      "sha256": "95eb4ca0e0a8d0093d8e51901760575748af085020328bcedb979d317f6355b8",
+      "expected_tree": "cc83ad89f7724092dbf31df707dbdbab5d160156"
     }
   ],
   "cmake_options": {

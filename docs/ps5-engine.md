@@ -298,7 +298,13 @@ In the seventeenth run the old images were still 440 to 750 MB, and three 3840x2
 still owns first move to the buffer cache, with the same code the engine uses when a newer image takes an old one's place. At most one image goes
 every four frames. Depth images stay. The video memory file now says for each large old image why it is kept, and how many were freed.
 Tested on a software graphics card: after an image is freed and used again, every pixel of it and of the newer image is right. It has been
-played once, see the nineteenth run. After this the pool can be allowed to keep images again.
+played once, see the nineteenth run.
+
+`research/ps5/reuse-pictures.patch` (`KYTY_NATIVE_IMAGE_POOL_KEEP_MB`, 64 on small cards) lets the pool keep images of up to 4 MB while memory is
+short. It keeps none once the engine uses an eighth more than its plan. The video memory file now also lists how many images and memory blocks the
+driver made and removed since the last report, how many images were reused, and how long that took. In the twenty-first run up to about 1,000 images
+were made in ten seconds, mostly small ones, so the gain may be small; these times should show it. Tested on a software graphics card: small images
+come back, large ones do not, and the limit holds. Not played yet.
 
 ### Finding out what the game's own code does
 

@@ -1,0 +1,401 @@
+diff --git a/src/graphics/host_gpu/graphicContext.h b/src/graphics/host_gpu/graphicContext.h
+index 7a40e617..b1a8d394 100644
+--- a/src/graphics/host_gpu/graphicContext.h
++++ b/src/graphics/host_gpu/graphicContext.h
+@@ -379,6 +379,7 @@ private:
+ 		std::chrono::steady_clock::time_point retired;
+ 	};
+ 	void ClearRetiredImages();
++	void LimitRetiredImages(uint64_t bytes, uint64_t image_bytes);
+ 	std::mutex m_retired_image_mutex;
+ 	std::vector<RetiredNativeImage> m_retired_images;
+ 	uint64_t m_retired_image_bytes = 0;
+diff --git a/src/graphics/host_gpu/vma.cpp b/src/graphics/host_gpu/vma.cpp
+index 658d2c49..dfbb2235 100644
+--- a/src/graphics/host_gpu/vma.cpp
++++ b/src/graphics/host_gpu/vma.cpp
+@@ -17,6 +17,7 @@
+ #include "common/alignment.h"
+ #include "common/assert.h"
+ #include "common/hangTrace.h"
++#include "common/liveSwitch.h"
+ #include "common/logging/log.h"
+ #include "common/profiler.h"
+ #include "graphics/host_gpu/graphicContext.h"
+@@ -133,6 +134,110 @@ bool PoolPressure(const GraphicContext& graphics) {
+ 	return graphics.GetDeviceMemoryUsage() >= mark;
+ }
+ 
++// KYTY_NATIVE_IMAGE_POOL_KEEP_MB=N (default 0: off; live switch): under pressure the pool keeps up to
++// N MiB of images of at most 4 MiB each instead of nothing. On a 4 GB card usage stays above the mark
++// for a whole session, so every image the caches drop is destroyed and the next one of its kind made
++// anew (Astro Bot: up to 100 a second, most of them small). Nothing is kept while usage is an eighth
++// above the planning budget, which is what the driver itself offers.
++Live::Switch g_pool_keep("KYTY_NATIVE_IMAGE_POOL_KEEP_MB", [](const char* value) -> int64_t {
++	return value != nullptr ? static_cast<int64_t>(std::min(std::strtoull(value, nullptr, 10), 1024ull)) : 0;
++});
++
++constexpr uint64_t PoolKeepImageBytes = 4ull << 20u;
++
++struct PoolLimits {
++	uint64_t bytes       = 0; // of all retained images
++	uint64_t image_bytes = 0; // of one
++	bool     pressure    = false;
++};
++
++PoolLimits CurrentPoolLimits(const GraphicContext& graphics) {
++	const auto limit = RetiredImageByteLimit(graphics);
++	if (!PoolPressure(graphics)) {
++		return {limit, limit, false};
++	}
++	const auto keep = static_cast<uint64_t>(g_pool_keep.Get()) << 20u;
++	if (keep == 0) {
++		return {0, 0, true};
++	}
++	const auto budget = graphics.GetTotalMemoryBudget();
++	if (graphics.GetDeviceMemoryUsage() >= budget + budget / 8) {
++		return {0, 0, true};
++	}
++	return {std::min(keep, limit), PoolKeepImageBytes, true};
++}
++
++// KYTY_VRAM_STATS: what the driver's calls that make and free images and memory cost, per report.
++struct CallTime {
++	std::atomic<uint64_t> calls {0};
++	std::atomic<uint64_t> total_ns {0};
++	std::atomic<uint64_t> longest_ns {0};
++	std::atomic<uint64_t> slow {0}; // of 5 ms or more
++
++	void Add(std::chrono::steady_clock::duration time) {
++		const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(time).count());
++		calls.fetch_add(1, std::memory_order_relaxed);
++		total_ns.fetch_add(ns, std::memory_order_relaxed);
++		auto longest = longest_ns.load(std::memory_order_relaxed);
++		while (ns > longest && !longest_ns.compare_exchange_weak(longest, ns, std::memory_order_relaxed)) {
++		}
++		if (ns >= 5'000'000u) {
++			slow.fetch_add(1, std::memory_order_relaxed);
++		}
++	}
++
++	// The figures since the last call, as text.
++	std::string Take() {
++		char text[128];
++		std::snprintf(text, sizeof(text), "%llu in %.1f ms (longest %.1f, %llu of 5 ms or more)",
++		              static_cast<unsigned long long>(calls.exchange(0, std::memory_order_relaxed)),
++		              static_cast<double>(total_ns.exchange(0, std::memory_order_relaxed)) / 1e6,
++		              static_cast<double>(longest_ns.exchange(0, std::memory_order_relaxed)) / 1e6,
++		              static_cast<unsigned long long>(slow.exchange(0, std::memory_order_relaxed)));
++		return text;
++	}
++};
++
++CallTime              g_image_create_time;
++CallTime              g_image_destroy_time;
++CallTime              g_memory_allocate_time;
++CallTime              g_memory_free_time;
++std::atomic<uint64_t> g_pool_hits {0};
++
++class ScopedCallTime {
++public:
++	explicit ScopedCallTime(CallTime& time): m_time(VramStats::Enabled() ? &time : nullptr) {
++		if (m_time != nullptr) {
++			m_begin = std::chrono::steady_clock::now();
++		}
++	}
++	~ScopedCallTime() {
++		if (m_time != nullptr) {
++			m_time->Add(std::chrono::steady_clock::now() - m_begin);
++		}
++	}
++	ScopedCallTime(const ScopedCallTime&)            = delete;
++	ScopedCallTime& operator=(const ScopedCallTime&) = delete;
++
++private:
++	CallTime*                             m_time;
++	std::chrono::steady_clock::time_point m_begin;
++};
++
++PFN_vkAllocateMemory g_allocate_memory = nullptr;
++PFN_vkFreeMemory     g_free_memory     = nullptr;
++
++VkResult VKAPI_PTR TimedAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
++                                       const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
++	ScopedCallTime timing(g_memory_allocate_time);
++	return g_allocate_memory(device, info, callbacks, memory);
++}
++
++void VKAPI_PTR TimedFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* callbacks) {
++	ScopedCallTime timing(g_memory_free_time);
++	g_free_memory(device, memory, callbacks);
++}
++
+ bool CanRecycleImage(const vk::ImageCreateInfo& info) {
+ 	const auto allowed_flags = vk::ImageCreateFlagBits::eMutableFormat |
+ 	                           vk::ImageCreateFlagBits::eExtendedUsage |
+@@ -210,6 +315,7 @@ private:
+ 			m_busy = true;
+ 			lock.unlock();
+ 			for (const auto& item: batch) {
++				ScopedCallTime timing(g_image_destroy_time);
+ 				vmaDestroyImage(item.allocator, item.image, item.allocation);
+ 			}
+ 			batch.clear();
+@@ -245,6 +351,7 @@ void DestroyNativeImage(VmaAllocator allocator, vk::Image image, VmaAllocation a
+ 		return;
+ 	}
+ 	Profiler::ScopedFrameWait timing(Profiler::FrameWait::NativeImageDestroy);
++	ScopedCallTime            stats(g_image_destroy_time);
+ 	vmaDestroyImage(allocator, image, allocation);
+ }
+ 
+@@ -340,6 +447,13 @@ bool GraphicContext::CreateAllocator() {
+ 	// the destruction of buffers and images; without the guard these are the driver's entries.
+ 	functions.vkDestroyBuffer = VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyBuffer;
+ 	functions.vkDestroyImage  = VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImage;
++	if (VramStats::Enabled() && VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory != nullptr &&
++	    VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory != nullptr) {
++		g_allocate_memory          = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory;
++		g_free_memory              = VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory;
++		functions.vkAllocateMemory = TimedAllocateMemory;
++		functions.vkFreeMemory     = TimedFreeMemory;
++	}
+ 
+ 	VmaAllocatorCreateInfo info {};
+ 	info.instance         = instance;
+@@ -718,6 +832,33 @@ void GraphicContext::ClearRetiredImages() {
+ 	m_retired_image_bytes = 0;
+ }
+ 
++// Destroys retained images larger than `image_bytes`, then the oldest until at most `bytes` are left.
++void GraphicContext::LimitRetiredImages(uint64_t bytes, uint64_t image_bytes) {
++	if (bytes == 0) {
++		ClearRetiredImages();
++		return;
++	}
++	std::scoped_lock lock(m_retired_image_mutex);
++	const auto       destroy = [this](const RetiredNativeImage& retired) {
++		DestroyNativeImage(allocator, retired.image, retired.allocation);
++		m_retired_image_bytes -= retired.bytes;
++		Profiler::CountFrameEvent(Profiler::FrameEvent::NativeImagePoolRemovedBytes, retired.bytes);
++	};
++	std::erase_if(m_retired_images, [&](const RetiredNativeImage& retired) {
++		if (retired.bytes <= image_bytes) {
++			return false;
++		}
++		destroy(retired);
++		return true;
++	});
++	size_t oldest = 0;
++	while (m_retired_image_bytes > bytes && oldest < m_retired_images.size()) {
++		destroy(m_retired_images[oldest++]);
++	}
++	m_retired_images.erase(m_retired_images.begin(),
++	                       m_retired_images.begin() + static_cast<std::ptrdiff_t>(oldest));
++}
++
+ uint64_t GraphicContext::ReleaseRetainedMemory() {
+ 	uint64_t bytes = 0;
+ 	{
+@@ -878,6 +1019,16 @@ void GraphicContext::ReportVramStats() {
+ 	                ToMiB(pool_bytes), pool_count, ToMiB(RetiredImageByteLimit(*this)),
+ 	                RetiredImageCountLimit(), NativeImagePoolEnabled() ? "on" : "off",
+ 	                ToMiB(GetDeviceMemoryUsage()), ToMiB(GetTotalMemoryBudget()));
++	const auto create_time   = g_image_create_time.Take();
++	const auto destroy_time  = g_image_destroy_time.Take();
++	const auto allocate_time = g_memory_allocate_time.Take();
++	const auto free_time     = g_memory_free_time.Take();
++	VramStats::Line("driver calls since last report: images made %s, reused %llu (kept under pressure "
++	                "KYTY_NATIVE_IMAGE_POOL_KEEP_MB %lld), destroyed %s | memory allocated %s, freed %s",
++	                create_time.c_str(),
++	                static_cast<unsigned long long>(g_pool_hits.exchange(0, std::memory_order_relaxed)),
++	                static_cast<long long>(g_pool_keep.Get()), destroy_time.c_str(), allocate_time.c_str(),
++	                free_time.c_str());
+ 	// The driver's local memory (outside VMA) follows the largest per-invocation footprint.
+ 	const auto function_storage = VramStats::FunctionStorageMax();
+ 	VramStats::Line("Function-storage arrays: largest per invocation %llu bytes declared, %llu bytes given to "
+@@ -966,8 +1117,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+ 
+ 	const bool recycle = NativeImagePoolEnabled() && CanRecycleImage(image_info);
+ 	if (recycle) {
+-		if (PoolPressure(*this)) {
+-			ClearRetiredImages();
++		const auto limits = CurrentPoolLimits(*this);
++		if (limits.pressure) {
++			LimitRetiredImages(limits.bytes, limits.image_bytes);
+ 		}
+ 		std::scoped_lock lock(m_retired_image_mutex);
+ 		for (size_t i = m_retired_images.size(); i > 0; --i) {
+@@ -985,6 +1137,9 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+ 		}
+ 		Profiler::CountFrameEvent(image.image != nullptr ? Profiler::FrameEvent::NativeImagePoolHits
+ 		                                                 : Profiler::FrameEvent::NativeImagePoolMisses);
++		if (image.image != nullptr) {
++			g_pool_hits.fetch_add(1, std::memory_order_relaxed);
++		}
+ 	}
+ 	const bool pool_hit = image.image != nullptr;
+ 	if (image.image == nullptr) {
+@@ -992,6 +1147,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
+ 		alloc_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+ 		auto allocate = [&] {
+ 			Profiler::ScopedFrameWait timing(Profiler::FrameWait::NativeImageCreate);
++			ScopedCallTime            stats(g_image_create_time);
+ 			vk::Image::CType native_image = VK_NULL_HANDLE;
+ 			VmaAllocation allocation = nullptr;
+ 			const auto result = static_cast<vk::Result>(vmaCreateImage(
+@@ -1112,16 +1268,17 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
+ 	}
+ 	bool retained = false;
+ 	if (image.pool_eligible && NativeImagePoolEnabled()) {
+-		const bool pressure = PoolPressure(*this);
+-		if (pressure) {
+-			ClearRetiredImages();
+-		} else {
++		const auto limits = CurrentPoolLimits(*this);
++		if (limits.pressure) {
++			LimitRetiredImages(limits.bytes, limits.image_bytes);
++		}
++		if (limits.bytes != 0) {
+ 			VmaAllocationInfo allocation_info {};
+ 			vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
+ 			const auto bytes       = static_cast<uint64_t>(allocation_info.size);
+-			const auto byte_limit  = RetiredImageByteLimit(*this);
++			const auto byte_limit  = limits.bytes;
+ 			const auto count_limit = RetiredImageCountLimit();
+-			if (bytes <= byte_limit && count_limit != 0) {
++			if (bytes <= byte_limit && bytes <= limits.image_bytes && count_limit != 0) {
+ 				std::scoped_lock lock(m_retired_image_mutex);
+ 				while (!m_retired_images.empty() &&
+ 				       (m_retired_images.size() >= count_limit ||
+diff --git a/tests/ShaderRecompilerComputeTests.cpp b/tests/ShaderRecompilerComputeTests.cpp
+index 89be3433..cdb068a7 100644
+--- a/tests/ShaderRecompilerComputeTests.cpp
++++ b/tests/ShaderRecompilerComputeTests.cpp
+@@ -3359,6 +3359,105 @@ public:
+     std::printf("[host]    %-32s ok\n", name);
+   }
+ 
++  // KYTY_NATIVE_IMAGE_POOL_KEEP_MB: above the pressure mark the pool keeps small images within its
++  // limit and none of the large ones; an eighth above the planning budget it keeps nothing. Runs
++  // alone (--image-pool-keep-only), with a small planning budget.
++  void CheckNativeImagePoolKeep() {
++    constexpr const char *name = "NativeImagePoolKeep";
++    auto &graphics = RuntimeContext();
++    graphics.memory_budget_ext_enabled = true;
++    graphics.physical_device_properties.deviceType = vk::PhysicalDeviceType::eDiscreteGpu;
++    const auto describe = [](uint32_t size) {
++      vk::ImageCreateInfo create{};
++      create.imageType = vk::ImageType::e2D;
++      create.format = vk::Format::eR8G8B8A8Unorm;
++      create.extent = {size, size, 1};
++      create.mipLevels = 1;
++      create.arrayLayers = 1;
++      create.samples = vk::SampleCountFlagBits::e1;
++      create.tiling = vk::ImageTiling::eOptimal;
++      create.usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled;
++      create.initialLayout = vk::ImageLayout::eUndefined;
++      return create;
++    };
++    const auto create = [&](const vk::ImageCreateInfo &info) {
++      auto image = std::make_unique<VulkanImage>();
++      Require(name, "create", graphics.CreateImage(info, *image), "could not allocate");
++      return image;
++    };
++    // The native images that a second round of the same creates gets back from the pool.
++    const auto reused = [&](const vk::ImageCreateInfo &info, size_t count) {
++      std::vector<std::unique_ptr<VulkanImage>> images;
++      for (size_t i = 0; i < count; ++i) {
++        images.push_back(create(info));
++      }
++      std::vector<vk::Image> before;
++      for (auto &image : images) {
++        before.push_back(image->image);
++        graphics.DeleteImage(*image);
++      }
++      // Other images in between: a destroyed handle's value could come back by chance.
++      std::vector<std::unique_ptr<VulkanImage>> others;
++      auto other = info;
++      other.format = vk::Format::eR32Uint;
++      for (size_t i = 0; i < count; ++i) {
++        others.push_back(create(other));
++      }
++      size_t found = 0;
++      for (auto &image : images) {
++        image = create(info);
++        found += std::find(before.begin(), before.end(), image->image) != before.end() ? 1 : 0;
++      }
++      for (auto &image : images) {
++        graphics.DeleteImage(*image);
++      }
++      for (auto &image : others) {
++        graphics.DeleteImage(*image);
++      }
++      return found;
++    };
++    const auto set_keep = [](const char *megabytes) {
++#ifdef _WIN32
++      _putenv_s("KYTY_NATIVE_IMAGE_POOL_KEEP_MB", megabytes);
++#else
++      setenv("KYTY_NATIVE_IMAGE_POOL_KEEP_MB", megabytes, 1);
++#endif
++      Live::ReloadFromEnvironment("KYTY_NATIVE_IMAGE_POOL_KEEP_MB");
++    };
++    std::vector<std::unique_ptr<VulkanImage>> ballast;
++    const auto fill = [&](uint64_t bytes) {
++      while (graphics.GetDeviceMemoryUsage() < bytes && ballast.size() < 1024) {
++        ballast.push_back(create(describe(2048)));
++      }
++    };
++    const auto budget = graphics.GetTotalMemoryBudget();
++    fill(budget);
++    const auto usage = graphics.GetDeviceMemoryUsage();
++    Require(name, "pressure", budget != 0 && usage >= budget && usage < budget + budget / 8,
++            ("usage " + std::to_string(usage >> 20u) + " MiB, budget " +
++             std::to_string(budget >> 20u) + " MiB").c_str());
++    set_keep("0");
++    const auto off = reused(describe(512), 6); // 1 MiB each
++    set_keep("4");
++    const auto small = reused(describe(512), 3);
++    const auto many = reused(describe(512), 12);
++    const auto large = reused(describe(2048), 2); // 16 MiB each
++    fill(budget + budget / 8 + (uint64_t{1} << 20u));
++    const auto full = reused(describe(512), 6);
++    std::printf("[host]      reused: off %zu of 6, small %zu of 3, over the limit %zu of 12, large %zu of 2, "
++                "full %zu of 6\n", off, small, many, large, full);
++    Require(name, "off", off == 0, "an image was kept without the switch");
++    Require(name, "small images", small == 3, "small images were not reused");
++    Require(name, "limit", many >= 1 && many <= 4, "the limit does not hold");
++    Require(name, "large images", large == 0, "a large image was kept under pressure");
++    Require(name, "full", full == 0, "images were kept with the video memory full");
++    set_keep("0");
++    for (auto &image : ballast) {
++      graphics.DeleteImage(*image);
++    }
++    std::printf("[host]    %-32s ok\n", name);
++  }
++
+   void CheckDescriptorHeapLargeSet() {
+     EnsureRuntimeContext();
+     std::array<vk::DescriptorSetLayoutBinding, 3> bindings{};
+@@ -63845,6 +63944,20 @@ int main(int argc, char **argv) {
+     vulkan.CheckAliasBytesAcrossPartialWrites();
+     return 0;
+   }
++  if (argc == 2 && std::strcmp(argv[1], "--image-pool-keep-only") == 0) {
++    // Read once, at the first use: a planning budget of 2240 MiB (the
++    // harness itself has about 1700), in steps of 32 MiB.
++#ifdef _WIN32
++    _putenv_s("KYTY_VRAM_BUDGET_MB", "2560");
++    _putenv_s("KYTY_VMA_BLOCK_MB", "32");
++#else
++    setenv("KYTY_VRAM_BUDGET_MB", "2560", 1);
++    setenv("KYTY_VMA_BLOCK_MB", "32", 1);
++#endif
++    VulkanHarness vulkan;
++    vulkan.CheckNativeImagePoolKeep();
++    return 0;
++  }
+   if (argc == 2 && std::strcmp(argv[1], "--partial-eviction-only") == 0) {
+     VulkanHarness vulkan;
+     vulkan.CheckPartialImageEviction();
