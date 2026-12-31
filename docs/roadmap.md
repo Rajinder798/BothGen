@@ -125,6 +125,9 @@ A separate third-party engine behind the same app; see [PS5 engine](ps5-engine.m
 - [ ] Find why the start of Sky Garden runs at 17 FPS, and one part of the Aztec level at 15.
 - [ ] Try a second PS5 title.
 - [ ] Review licences before any build is shared.
+  - [x] Take SPIRV-Tools and OpenXR out of the PS5 engine. Not played yet.
+  - [ ] Vulkan headers for the PS5 engine under terms that fit GPL-2.0.
+  - [ ] FFmpeg's sources and settings, licence texts, and the check of every remaining part.
 
 Support for the whole PS4 library is the project direction. No completion date or
 universal playability claim is established by these milestones.

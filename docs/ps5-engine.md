@@ -77,6 +77,19 @@ optimizer, because the copy in the PS4 engine build has none. Nothing here is ap
 for redistribution; a release would need the same licence and source review as the PS4
 engine.
 
+KytyPS5 is GPL-2.0 without "or later", which does not combine with parts that are only under Apache-2.0 in a finished
+program that is given to others. Building it on your own PC is not affected. Three such parts were found:
+
+- **SPIRV-Tools**: replaced. `research/ps5/own-shader-check.patch` has its own reader and check for shaders, written from the SPIR-V
+  specification and Khronos' grammar file (MIT terms). Only the fork's tests still use the library. On 246 shaders from those tests both read every
+  operand alike and both accept all of them; of 12,388 copies with one thing broken, which SPIRV-Tools refuses, the new check notices 95%. It does not look at
+  capabilities, decorations or structured control flow. If a rewritten shader fails the check, the engine uses the original one, as before.
+- **OpenXR's loader**, for VR headsets: left out with `KYTY_OPENXR=OFF`.
+- **The C headers of Vulkan**, also in SDL's copy: open. They hold names, numbers and structures. Khronos gives the registry they are made from
+  under MIT as well, so headers made from it are one way out; permission from KytyPS5's authors is another.
+
+This is a reading of the licence texts, not legal advice. FFmpeg (LGPL) still needs its sources and build settings listed.
+
 ## Test games
 
 Use a game you own, dumped from your own console, and note where each test copy came

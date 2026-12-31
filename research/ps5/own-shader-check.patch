@@ -1,0 +1,2479 @@
+diff --git a/3rdparty/CMakeLists.txt b/3rdparty/CMakeLists.txt
+index 81755820..ada4691b 100644
+--- a/3rdparty/CMakeLists.txt
++++ b/3rdparty/CMakeLists.txt
+@@ -26,6 +26,10 @@ install(FILES "${opus_SOURCE_DIR}/COPYING" DESTINATION "licenses/opus")
+ 
+ # Headsets are driven through OpenXR. Only the static loader is built; the runtime that serves it
+ # (for example SteamVR, Monado or Virtual Desktop) comes from the user's system.
++# Parts of the loader are Apache-2.0 only, which does not combine with GPL-2.0-only in a program that is given
++# to others: KYTY_OPENXR=OFF builds without it.
++option(KYTY_OPENXR "Real headsets through OpenXR" ON)
++if(KYTY_OPENXR)
+ set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
+ set(BUILD_WITH_SYSTEM_JSONCPP OFF CACHE BOOL "" FORCE)
+ FetchContent_Declare(openxr
+@@ -38,6 +42,7 @@ if(NOT KYTY_CLANG_CL)
+ 	target_compile_options(openxr_loader PRIVATE -fexceptions)
+ endif()
+ install(FILES "${openxr_SOURCE_DIR}/LICENSE" DESTINATION "licenses/openxr")
++endif()
+ 
+ # Noto Sans v2.015 (SIL Open Font License 1.1) is libFont's fallback font.
+ set(KYTY_NOTO_SANS_REPOSITORY "https://raw.githubusercontent.com/notofonts/notofonts.github.io")
+@@ -174,10 +179,11 @@ set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
+ set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
+ set(SPIRV_WERROR OFF CACHE BOOL "" FORCE)
+ set(SPIRV-Headers_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/SPIRV-Headers" CACHE PATH "" FORCE)
+-add_subdirectory(SPIRV-Tools)
++# For the tests only. Its licence (Apache-2.0) does not combine with GPL-2.0-only in one program, so the
++# emulator has its own reader and check (graphics/host_gpu/spirvModule.h).
++add_subdirectory(SPIRV-Tools EXCLUDE_FROM_ALL)
+ 
+ add_library(spirv-tools ALIAS SPIRV-Tools-static)
+-add_library(spirv-tools-opt ALIAS SPIRV-Tools-opt)
+ 
+ add_subdirectory(xxHash/build/cmake)
+ 
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1752953b..e0209991 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -640,7 +640,12 @@ if (WIN32 AND KYTY_AFTERMATH_SDK AND EXISTS "${KYTY_AFTERMATH_SDK}/include/GFSDK
+ 	message(STATUS "Nsight Aftermath: GPU crash dumps available (KYTY_AFTERMATH=1), SDK ${KYTY_AFTERMATH_SDK}")
+ endif()
+ 
+-set(kyty_emulator_link_libraries common Vulkan::Headers spirv-tools-opt spirv-tools SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus libzstd_static OpenXR::openxr_loader)
++set(kyty_emulator_link_libraries common Vulkan::Headers SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus libzstd_static)
++if(KYTY_OPENXR)
++	list(APPEND kyty_emulator_link_libraries OpenXR::openxr_loader)
++	set_source_files_properties("${KYTY_SOURCE_DIR}/graphics/presentation/openxrHeadset.cpp" PROPERTIES
++		COMPILE_DEFINITIONS KYTY_OPENXR=1)
++endif()
+ 
+ # Linux system libraries.
+ if(LINUX)
+@@ -651,7 +656,6 @@ endif()
+ set(inc_headers
+ 	${KYTY_SOURCE_DIR}
+ 	${KYTY_THIRD_PARTY_DIR}/VulkanMemoryAllocator/include
+-	${KYTY_THIRD_PARTY_DIR}/SPIRV-Tools/include
+ 	${KYTY_THIRD_PARTY_DIR}/SPIRV-Headers/include
+ 	${KYTY_THIRD_PARTY_DIR}/fmt/include
+ 	${KYTY_THIRD_PARTY_DIR}/xxHash
+@@ -673,7 +677,7 @@ list(APPEND check_headers
+ 
+ function(add_kyty_full_emulator_test target source)
+ 	add_executable(${target} EXCLUDE_FROM_ALL ${source} ${kyty_emulator_src})
+-	target_link_libraries(${target} ${kyty_emulator_link_libraries})
++	target_link_libraries(${target} ${kyty_emulator_link_libraries} spirv-tools)
+ 	target_include_directories(${target} PRIVATE ${inc_headers})
+ 	if (WIN32)
+ 		target_link_libraries(${target} iphlpapi dxgi)
+@@ -931,10 +935,17 @@ add_executable(spirv_local_arrays_tests EXCLUDE_FROM_ALL
+ target_link_libraries(spirv_local_arrays_tests spirv-tools)
+ target_include_directories(spirv_local_arrays_tests PRIVATE ${inc_headers})
+ 
+-add_executable(spirv_cache_salt_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/SpirvCacheSaltTests.cpp")
++add_executable(spirv_cache_salt_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/SpirvCacheSaltTests.cpp"
++	"${KYTY_SOURCE_DIR}/graphics/host_gpu/spirvModule.cpp")
+ target_link_libraries(spirv_cache_salt_tests spirv-tools)
+ target_include_directories(spirv_cache_salt_tests PRIVATE ${inc_headers})
+ 
++# The emulator's own SPIR-V reader and check, against SPIRV-Tools.
++add_executable(spirv_module_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/SpirvModuleTests.cpp"
++	"${KYTY_SOURCE_DIR}/graphics/host_gpu/spirvModule.cpp")
++target_link_libraries(spirv_module_tests spirv-tools)
++target_include_directories(spirv_module_tests PRIVATE ${inc_headers})
++
+ add_executable(pipeline_compile_queue_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PipelineCompileQueueTests.cpp")
+ target_include_directories(pipeline_compile_queue_tests PRIVATE ${inc_headers})
+ 
+@@ -1740,6 +1751,7 @@ if(BUILD_TESTING)
+ 	set_tests_properties(lds_device_buffer_shader_cases PROPERTIES ENVIRONMENT "KYTY_LDS_DEVICE_BUFFER=force")
+ 	add_test(NAME lru_cache COMMAND $<TARGET_FILE:lru_cache_tests>)
+ 	add_test(NAME spirv_local_arrays COMMAND $<TARGET_FILE:spirv_local_arrays_tests>)
++	add_test(NAME spirv_module COMMAND $<TARGET_FILE:spirv_module_tests>)
+ 	add_test(NAME spirv_cache_salt COMMAND $<TARGET_FILE:spirv_cache_salt_tests>)
+ 	add_test(NAME pipeline_compile_queue COMMAND $<TARGET_FILE:pipeline_compile_queue_tests>)
+ 	add_test(NAME rt_session COMMAND $<TARGET_FILE:rt_session_tests>)
+@@ -3014,6 +3026,7 @@ if(BUILD_TESTING)
+ 		u59_preset_tests
+ 		lru_cache_tests
+ 		spirv_local_arrays_tests
++		spirv_module_tests
+ 		pipeline_fast_first_tests
+ 		pipeline_snapshot_tests
+ 		pipeline_list_tests
+diff --git a/src/graphics/host_gpu/renderer/pipeline/aaMaskCoverage.cpp b/src/graphics/host_gpu/renderer/pipeline/aaMaskCoverage.cpp
+index b413de52..28fe5374 100644
+--- a/src/graphics/host_gpu/renderer/pipeline/aaMaskCoverage.cpp
++++ b/src/graphics/host_gpu/renderer/pipeline/aaMaskCoverage.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "common/logging/log.h"
+ #include "graphics/host_gpu/renderer/pipeline/pixelRateVariant.h"
++#include "graphics/host_gpu/spirvModule.h"
+ #include "graphics/shader/recompiler/backend/spirv/SpirvEmitter.h"
+ 
+ #include <algorithm>
+@@ -13,7 +14,6 @@
+ #include <deque>
+ #include <initializer_list>
+ #include <mutex>
+-#include <spirv-tools/libspirv.hpp>
+ #include <spirv/unified1/spirv.hpp>
+ #include <string>
+ #include <thread>
+@@ -525,19 +525,8 @@ private:
+ 			if (m_validated >= 8u && !m_validation_failed) return true;
+ 			m_validated++;
+ 		}
+-		spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
+-		std::string          messages;
+-		tools.SetMessageConsumer([&messages](spv_message_level_t, const char*, const spv_position_t&,
+-		                                     const char* message) {
+-			if (messages.size() < 2048u) {
+-				messages += message;
+-				messages += '\n';
+-			}
+-		});
+-		spvtools::ValidatorOptions options;
+-		options.SetUniformBufferStandardLayout(
+-		    ShaderRecompiler::Spirv::GetHostBufferRobustness().uniform_dword_loads_return_zero);
+-		if (tools.Validate(spirv.data(), spirv.size(), options)) return true;
++		std::string messages;
++		if (SpirvModule::Check(spirv, &messages)) return true;
+ 		{
+ 			std::scoped_lock lock(m_mutex);
+ 			m_validation_failed = true;
+diff --git a/src/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp b/src/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp
+index 06173e4d..652567ab 100644
+--- a/src/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp
++++ b/src/graphics/host_gpu/renderer/pipeline/pipelineCache.cpp
+@@ -2,6 +2,7 @@
+ #include "common/staticOnce.h"
+ #include "graphics/host_gpu/renderer/pipeline/pixelRateVariant.h"
+ #include "graphics/host_gpu/renderer/pipeline/aaMaskCoverage.h"
++#include "graphics/host_gpu/spirvModule.h"
+ #include "common/ramStats.h"
+ #include "common/paceLog.h"
+ 
+@@ -93,7 +94,6 @@
+ #include <optional>
+ #include <shared_mutex>
+ #include <span>
+-#include <spirv-tools/libspirv.hpp>
+ #include <stop_token>
+ #include <string_view>
+ #include <system_error>
+@@ -2905,55 +2905,24 @@ void DumpMatchedShaderInputs(const ShaderParams& params,
+ }
+ 
+ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
+-                         const std::vector<uint32_t>& spirv, bool maintenance8_enabled = false) {
++                         const std::vector<uint32_t>& spirv, bool /*maintenance8_enabled*/ = false) {
+ 	if (!Config::ShaderValidationEnabled()) {
+ 		return true;
+ 	}
+-	spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
+-	std::string          messages;
+-	tools.SetMessageConsumer([&messages](spv_message_level_t, const char*,
+-	                                     const spv_position_t& position, const char* message) {
+-		messages += fmt::format("{}: {} ({}) {}\n", static_cast<int>(position.line),
+-		                        static_cast<int>(position.column), static_cast<int>(position.index),
+-		                        message);
+-	});
+-	spvtools::ValidatorOptions validator_options;
+-	validator_options.SetAllowOffsetTextureOperand(maintenance8_enabled);
+-	// KYTY_UNIFORM_BUFFERS emits std430-style dword arrays in uniform blocks; the device enables
+-	// uniformBufferStandardLayout whenever it allows that path, so validate with the same rules.
+-	validator_options.SetUniformBufferStandardLayout(
+-	    ShaderRecompiler::Spirv::GetHostBufferRobustness().uniform_dword_loads_return_zero);
+-	if (tools.Validate(spirv.data(), spirv.size(), validator_options)) {
++	std::string messages;
++	if (SpirvModule::Check(spirv, &messages)) {
+ 		return true;
+ 	}
+-	spvtools::SpirvTools disassembler(SPV_ENV_VULKAN_1_2);
+-	std::string          text;
+-	disassembler.Disassemble(spirv, &text,
+-	                         static_cast<uint32_t>(SPV_BINARY_TO_TEXT_OPTION_NO_HEADER) |
+-	                             static_cast<uint32_t>(SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES) |
+-	                             static_cast<uint32_t>(SPV_BINARY_TO_TEXT_OPTION_COMMENT) |
+-	                             static_cast<uint32_t>(SPV_BINARY_TO_TEXT_OPTION_INDENT) |
+-	                             static_cast<uint32_t>(SPV_BINARY_TO_TEXT_OPTION_COLOR));
+-	LOGF_COLOR(Log::Color::BrightRed, "%s SPIR-V validation failed hash=0x%016" PRIx64 ":\n%s",
+-	           label, shader_hash, messages.c_str());
+-	LOGF("%s\n", text.c_str());
++	LOGF_COLOR(Log::Color::BrightRed, "%s SPIR-V validation failed hash=0x%016" PRIx64 ": %s\n", label,
++	           shader_hash, messages.c_str());
+ 	return false;
+ }
+ 
+ // The validator's verdict on a per-pixel copy (pixelRateVariant.h), whatever --shader-validation
+ // says; failures are logged.
+ bool ValidatePixelRateSpirv(uint64_t shader_hash, const std::vector<uint32_t>& spirv) {
+-	spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
+-	std::string          messages;
+-	tools.SetMessageConsumer([&messages](spv_message_level_t, const char*, const spv_position_t&,
+-	                                     const char* message) {
+-		messages += message;
+-		messages += '\n';
+-	});
+-	spvtools::ValidatorOptions validator_options;
+-	validator_options.SetUniformBufferStandardLayout(
+-	    ShaderRecompiler::Spirv::GetHostBufferRobustness().uniform_dword_loads_return_zero);
+-	if (tools.Validate(spirv.data(), spirv.size(), validator_options)) {
++	std::string messages;
++	if (SpirvModule::Check(spirv, &messages)) {
+ 		return true;
+ 	}
+ 	LOGF_COLOR(Log::Color::BrightRed,
+diff --git a/src/graphics/host_gpu/renderer/pipeline/pixelRateVariant.cpp b/src/graphics/host_gpu/renderer/pipeline/pixelRateVariant.cpp
+index c6e0fffa..0b43e7d1 100644
+--- a/src/graphics/host_gpu/renderer/pipeline/pixelRateVariant.cpp
++++ b/src/graphics/host_gpu/renderer/pipeline/pixelRateVariant.cpp
+@@ -1,9 +1,10 @@
+ #include "graphics/host_gpu/renderer/pipeline/pixelRateVariant.h"
+ 
++#include "graphics/host_gpu/spirvModule.h"
++
+ #include <cstdlib>
+ #include <initializer_list>
+ #include <mutex>
+-#include <spirv-tools/libspirv.h>
+ #include <spirv/unified1/spirv.hpp>
+ #include <unordered_map>
+ 
+@@ -14,7 +15,7 @@ std::vector<uint32_t> WithoutSampleInterpolation(std::span<const uint32_t> spirv
+ 
+ namespace {
+ 
+-// What SpirvWithoutSampleId learns from parsing a module. SPIRV-Tools tells literal operands from
++// What SpirvWithoutSampleId learns from parsing a module. The reader tells literal operands from
+ // <id> operands, which a word-by-word scan cannot: the variable's id is small, and so are storage
+ // classes, extended instruction numbers and memory operands.
+ struct SampleIdScan {
+@@ -26,29 +27,16 @@ struct SampleIdScan {
+ 	                              // the entry point's interface
+ };
+ 
+-bool IsIdOperand(spv_operand_type_t type) {
+-	switch (type) {
+-		case SPV_OPERAND_TYPE_ID:
+-		case SPV_OPERAND_TYPE_TYPE_ID:
+-		case SPV_OPERAND_TYPE_MEMORY_SEMANTICS_ID:
+-		case SPV_OPERAND_TYPE_SCOPE_ID:
+-		case SPV_OPERAND_TYPE_OPTIONAL_ID:
+-		case SPV_OPERAND_TYPE_VARIABLE_ID: return true;
+-		default: return false;
+-	}
+-}
+-
+ // First pass: the variable decorated BuiltIn SampleId, and anything else that shades per sample.
+-spv_result_t ScanSampleIdDecorations(void* user_data, const spv_parsed_instruction_t* inst) {
+-	auto&       scan  = *static_cast<SampleIdScan*>(user_data);
+-	const auto* words = inst->words;
+-	switch (static_cast<spv::Op>(inst->opcode)) {
++bool ScanSampleIdDecorations(SampleIdScan& scan, const SpirvModule::Instruction& inst) {
++	const auto words = inst.words;
++	switch (static_cast<spv::Op>(inst.opcode)) {
+ 		case spv::OpDecorate:
+-			if (inst->num_words >= 3 && words[2] == spv::DecorationSample) {
++			if (inst.words.size() >= 3 && words[2] == spv::DecorationSample) {
+ 				scan.sample_decorated = true;
+ 				if (!SampleInterpolationDropped()) scan.per_sample = true;
+ 			}
+-			if (inst->num_words >= 4 && words[2] == spv::DecorationBuiltIn) {
++			if (inst.words.size() >= 4 && words[2] == spv::DecorationBuiltIn) {
+ 				if (words[3] == spv::BuiltInSampleId) {
+ 					if (scan.sample_id != 0 && scan.sample_id != words[1]) {
+ 						scan.unsupported = true;
+@@ -60,8 +48,8 @@ spv_result_t ScanSampleIdDecorations(void* user_data, const spv_parsed_instructi
+ 			}
+ 			break;
+ 		case spv::OpMemberDecorate:
+-			if ((inst->num_words >= 4 && words[3] == spv::DecorationSample) ||
+-			    (inst->num_words >= 5 && words[3] == spv::DecorationBuiltIn &&
++			if ((inst.words.size() >= 4 && words[3] == spv::DecorationSample) ||
++			    (inst.words.size() >= 5 && words[3] == spv::DecorationBuiltIn &&
+ 			     (words[4] == spv::BuiltInSampleId || words[4] == spv::BuiltInSamplePosition))) {
+ 				scan.per_sample = true;
+ 			}
+@@ -71,41 +59,35 @@ spv_result_t ScanSampleIdDecorations(void* user_data, const spv_parsed_instructi
+ 		case spv::OpGroupMemberDecorate: scan.unsupported = true; break;
+ 		default: break;
+ 	}
+-	return SPV_SUCCESS;
++	return true;
+ }
+ 
+ // Second pass: every <id> operand naming the variable, other than the forms that are rewritten.
+-spv_result_t ScanSampleIdUses(void* user_data, const spv_parsed_instruction_t* inst) {
+-	auto& scan = *static_cast<SampleIdScan*>(user_data);
+-	switch (static_cast<spv::Op>(inst->opcode)) {
++bool ScanSampleIdUses(SampleIdScan& scan, const SpirvModule::Instruction& inst) {
++	switch (static_cast<spv::Op>(inst.opcode)) {
+ 		case spv::OpDecorate:
+ 		case spv::OpName:
+-		case spv::OpEntryPoint: return SPV_SUCCESS;
++		case spv::OpEntryPoint: return true;
+ 		default: break;
+ 	}
+-	for (uint16_t i = 0; i < inst->num_operands; i++) {
+-		const auto& operand = inst->operands[i];
+-		if (!IsIdOperand(operand.type) || inst->words[operand.offset] != scan.sample_id) {
++	for (const auto& operand: inst.operands) {
++		if (operand.kind == SpirvModule::Operand::Kind::Literal || operand.kind == SpirvModule::Operand::Kind::Result ||
++		    inst.words[operand.offset] != scan.sample_id) {
+ 			continue;
+ 		}
+ 		// A load from the variable (its pointer operand) is what the rewrite keeps.
+-		if (static_cast<spv::Op>(inst->opcode) == spv::OpLoad && operand.offset == 3) {
++		if (static_cast<spv::Op>(inst.opcode) == spv::OpLoad && operand.offset == 3) {
+ 			continue;
+ 		}
+ 		scan.other_use = true;
+ 	}
+-	return SPV_SUCCESS;
++	return true;
+ }
+ 
+-// One parse of a module by SPIRV-Tools, with operand types; false when it does not parse.
++// One reading of a module; false when it is not well-formed.
+ bool ParseSpirv(std::span<const uint32_t> spirv, SampleIdScan& scan,
+-                spv_parsed_instruction_fn_t callback) {
+-	static const spv_context context    = spvContextCreate(SPV_ENV_UNIVERSAL_1_6);
+-	spv_diagnostic           diagnostic = nullptr;
+-	const auto               result =
+-	    spvBinaryParse(context, &scan, spirv.data(), spirv.size(), nullptr, callback, &diagnostic);
+-	spvDiagnosticDestroy(diagnostic);
+-	return result == SPV_SUCCESS;
++                bool (*callback)(SampleIdScan&, const SpirvModule::Instruction&)) {
++	return SpirvModule::Read(spirv, [&](const SpirvModule::Instruction& inst) { return callback(scan, inst); });
+ }
+ 
+ } // namespace
+@@ -363,34 +345,17 @@ bool UnnormalizedSamplingFix() {
+ 	return enabled;
+ }
+ 
+-namespace {
+-
+-// The result type of every result id of a module, from one SPIRV-Tools parse.
+-spv_result_t ScanResultTypes(void* user_data, const spv_parsed_instruction_t* inst) {
+-	auto& types = *static_cast<std::unordered_map<uint32_t, uint32_t>*>(user_data);
+-	if (inst->result_id != 0 && inst->type_id != 0) {
+-		types[inst->result_id] = inst->type_id;
+-	}
+-	return SPV_SUCCESS;
+-}
+-
+-} // namespace
+-
+ std::vector<uint32_t> SpirvNormalizedExplicitLod(std::span<const uint32_t> spirv) {
+ 	constexpr uint32_t HeaderWords = 5;
+ 	if (spirv.size() < HeaderWords || spirv[0] != spv::MagicNumber) {
+ 		return {};
+ 	}
+ 	std::unordered_map<uint32_t, uint32_t> result_types;
+-	{
+-		static const spv_context context    = spvContextCreate(SPV_ENV_UNIVERSAL_1_6);
+-		spv_diagnostic           diagnostic = nullptr;
+-		const auto result = spvBinaryParse(context, &result_types, spirv.data(), spirv.size(),
+-		                                   nullptr, ScanResultTypes, &diagnostic);
+-		spvDiagnosticDestroy(diagnostic);
+-		if (result != SPV_SUCCESS) {
+-			return {};
+-		}
++	if (!SpirvModule::Read(spirv, [&](const SpirvModule::Instruction& inst) {
++		    if (inst.result != 0 && inst.type != 0) result_types[inst.result] = inst.type;
++		    return true;
++	    })) {
++		return {};
+ 	}
+ 	struct Image {
+ 		uint32_t dim     = 0;
+diff --git a/src/graphics/host_gpu/spirvCacheSalt.h b/src/graphics/host_gpu/spirvCacheSalt.h
+index e8ccf225..4c43bb61 100644
+--- a/src/graphics/host_gpu/spirvCacheSalt.h
++++ b/src/graphics/host_gpu/spirvCacheSalt.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-#include <spirv-tools/libspirv.h>
++#include "graphics/host_gpu/spirvModule.h"
+ 
+ #include <cstdint>
+ #include <limits>
+@@ -20,38 +20,17 @@ inline bool SaltSpirvIds(std::span<const uint32_t> code, uint32_t salt,
+ 		output.assign(code.begin(), code.end());
+ 		return true;
+ 	}
+-	struct State {
+-		std::vector<uint32_t>& output;
+-		uint32_t salt;
+-	};
+-	State state {output, salt};
+-	output.assign(code.begin(), code.begin() + 5);
++	output.assign(code.begin(), code.end());
+ 	output[3] += salt;
+-	auto parse = [](void* data, const spv_parsed_instruction_t* instruction) -> spv_result_t {
+-		auto& state = *static_cast<State*>(data);
+-		const auto start = state.output.size();
+-		state.output.insert(state.output.end(), instruction->words,
+-		                    instruction->words + instruction->num_words);
+-		for (uint16_t i = 0; i < instruction->num_operands; ++i) {
+-			const auto& operand = instruction->operands[i];
+-			switch (operand.type) {
+-				case SPV_OPERAND_TYPE_ID:
+-				case SPV_OPERAND_TYPE_TYPE_ID:
+-				case SPV_OPERAND_TYPE_RESULT_ID:
+-				case SPV_OPERAND_TYPE_MEMORY_SEMANTICS_ID:
+-				case SPV_OPERAND_TYPE_SCOPE_ID:
+-					state.output[start + operand.offset] += state.salt;
+-					break;
+-				default: break;
+-			}
++	const bool read = SpirvModule::Read(code, [&](const SpirvModule::Instruction& instruction) {
++		const auto start = static_cast<size_t>(instruction.words.data() - code.data());
++		for (const auto& operand: instruction.operands) {
++			if (operand.kind != SpirvModule::Operand::Kind::Literal) output[start + operand.offset] += salt;
+ 		}
+-		return SPV_SUCCESS;
+-	};
+-	const auto context = spvContextCreate(SPV_ENV_VULKAN_1_3);
+-	const auto result = spvBinaryParse(context, &state, code.data(), code.size(), nullptr, parse, nullptr);
+-	spvContextDestroy(context);
+-	if (result != SPV_SUCCESS) output.clear();
+-	return result == SPV_SUCCESS;
++		return true;
++	});
++	if (!read) output.clear();
++	return read;
+ }
+ 
+ } // namespace Libs::Graphics
+diff --git a/src/graphics/host_gpu/spirvGrammar.inc b/src/graphics/host_gpu/spirvGrammar.inc
+new file mode 100644
+index 00000000..14512de5
+--- /dev/null
++++ b/src/graphics/host_gpu/spirvGrammar.inc
+@@ -0,0 +1,403 @@
++// Written by tools/gen_spirv_grammar.py from Khronos' SPIRV-Headers (MIT-style licence, see
++// 3rdparty/SPIRV-Headers/LICENSE). Do not edit.
++
++constexpr OpRow Ops[] = {
++    {0, ""}, {1, "TR"}, {2, "s"}, {3, "Ani?s?"}, {4, "s"}, {5, "is"}, {6, "ins"}, {7, "Rs"}, {8, "inn"}, {10, "s"},
++    {11, "Rs"}, {12, "TRiei*"}, {14, "BC"}, {15, "Disi*"}, {16, "iE"}, {17, "F"}, {19, "R"}, {20, "R"}, {21, "Rnn"},
++    {22, "RnG?"}, {23, "Rin"}, {24, "Rin"}, {25, "RiHnnnnIJ?"}, {26, "R"}, {27, "Ri"}, {28, "Rii"}, {29, "Ri"},
++    {30, "Ri*"}, {32, "RKi"}, {33, "Rii*"}, {39, "iK"}, {41, "TR"}, {42, "TR"}, {43, "TRc"}, {44, "TRi*"},
++    {45, "TRLnM"}, {46, "TR"}, {48, "TR"}, {49, "TR"}, {50, "TRc"}, {51, "TRi*"}, {52, "TRo"}, {54, "TRNi"},
++    {55, "TR"}, {56, ""}, {57, "TRii*"}, {59, "TRKi?"}, {60, "TRiii"}, {61, "TRiO?"}, {62, "iiO?"}, {63, "iiO?O?"},
++    {64, "iiiO?O?"}, {65, "TRii*"}, {66, "TRii*"}, {67, "TRiii*"}, {68, "TRin"}, {71, "iP"}, {72, "inP"}, {73, "R"},
++    {74, "ii*"}, {75, "ix*"}, {77, "TRii"}, {78, "TRiii"}, {79, "TRiin*"}, {80, "TRi*"}, {81, "TRin*"},
++    {82, "TRiin*"}, {83, "TRi"}, {84, "TRi"}, {86, "TRii"}, {87, "TRiiQ?"}, {88, "TRiiQ"}, {89, "TRiiiQ?"},
++    {90, "TRiiiQ"}, {91, "TRiiQ?"}, {92, "TRiiQ"}, {93, "TRiiiQ?"}, {94, "TRiiiQ"}, {95, "TRiiQ?"}, {96, "TRiiiQ?"},
++    {97, "TRiiiQ?"}, {98, "TRiiQ?"}, {99, "iiiQ?"}, {100, "TRi"}, {103, "TRii"}, {104, "TRi"}, {105, "TRii"},
++    {106, "TRi"}, {107, "TRi"}, {109, "TRi"}, {110, "TRi"}, {111, "TRi"}, {112, "TRi"}, {113, "TRi"}, {114, "TRi"},
++    {115, "TRi"}, {116, "TRi"}, {117, "TRi"}, {120, "TRi"}, {124, "TRi"}, {126, "TRi"}, {127, "TRi"}, {128, "TRii"},
++    {129, "TRii"}, {130, "TRii"}, {131, "TRii"}, {132, "TRii"}, {133, "TRii"}, {134, "TRii"}, {135, "TRii"},
++    {136, "TRii"}, {137, "TRii"}, {138, "TRii"}, {139, "TRii"}, {140, "TRii"}, {141, "TRii"}, {142, "TRii"},
++    {143, "TRii"}, {144, "TRii"}, {145, "TRii"}, {146, "TRii"}, {147, "TRii"}, {148, "TRii"}, {149, "TRii"},
++    {150, "TRii"}, {151, "TRii"}, {152, "TRii"}, {154, "TRi"}, {155, "TRi"}, {156, "TRi"}, {157, "TRi"},
++    {164, "TRii"}, {165, "TRii"}, {166, "TRii"}, {167, "TRii"}, {168, "TRi"}, {169, "TRiii"}, {170, "TRii"},
++    {171, "TRii"}, {172, "TRii"}, {173, "TRii"}, {174, "TRii"}, {175, "TRii"}, {176, "TRii"}, {177, "TRii"},
++    {178, "TRii"}, {179, "TRii"}, {180, "TRii"}, {181, "TRii"}, {182, "TRii"}, {183, "TRii"}, {184, "TRii"},
++    {185, "TRii"}, {186, "TRii"}, {187, "TRii"}, {188, "TRii"}, {189, "TRii"}, {190, "TRii"}, {191, "TRii"},
++    {194, "TRii"}, {195, "TRii"}, {196, "TRii"}, {197, "TRii"}, {198, "TRii"}, {199, "TRii"}, {200, "TRi"},
++    {201, "TRiiii"}, {202, "TRiii"}, {203, "TRiii"}, {204, "TRi"}, {205, "TRi"}, {207, "TRi"}, {208, "TRi"},
++    {209, "TRi"}, {210, "TRi"}, {211, "TRi"}, {212, "TRi"}, {213, "TRi"}, {214, "TRi"}, {215, "TRi"}, {218, ""},
++    {219, ""}, {220, "i"}, {221, "i"}, {224, "iii"}, {225, "ii"}, {227, "TRiii"}, {228, "iiii"}, {229, "TRiiii"},
++    {230, "TRiiiiii"}, {232, "TRiii"}, {233, "TRiii"}, {234, "TRiiii"}, {235, "TRiiii"}, {236, "TRiiii"},
++    {237, "TRiiii"}, {238, "TRiiii"}, {239, "TRiiii"}, {240, "TRiiii"}, {241, "TRiiii"}, {242, "TRiiii"},
++    {245, "TRy*"}, {246, "iiS"}, {247, "iU"}, {248, "R"}, {249, "i"}, {250, "iiin*"}, {251, "iiw*"}, {252, ""},
++    {253, ""}, {254, "i"}, {255, ""}, {261, "TRii"}, {262, "TRii"}, {263, "TRiii"}, {264, "TRiVi"}, {265, "TRiVi"},
++    {266, "TRiVi"}, {267, "TRiVi"}, {268, "TRiVi"}, {269, "TRiVi"}, {270, "TRiVi"}, {271, "TRiVi"}, {305, "TRiiQ?"},
++    {306, "TRiiQ"}, {307, "TRiiiQ?"}, {308, "TRiiiQ"}, {309, "TRiiQ?"}, {310, "TRiiQ"}, {311, "TRiiiQ?"},
++    {312, "TRiiiQ"}, {313, "TRiiQ?"}, {314, "TRiiiQ?"}, {315, "TRiiiQ?"}, {316, "TRi"}, {317, ""}, {320, "TRiiQ?"},
++    {322, "R"}, {323, "TRnnn"}, {324, "TRi"}, {325, "TRiiiii"}, {326, "TRiiii"}, {327, "R"}, {328, "TRi"},
++    {329, "iii"}, {330, "s"}, {331, "iE"}, {332, "iP"}, {333, "TRi"}, {334, "TRii"}, {335, "TRii"}, {336, "TRii"},
++    {337, "TRiii"}, {338, "TRii"}, {339, "TRii"}, {340, "TRii"}, {341, "TRiii"}, {342, "TRiVi"}, {343, "TRii"},
++    {344, "TRii"}, {345, "TRiii"}, {346, "TRiii"}, {347, "TRiii"}, {348, "TRiii"}, {349, "TRiVii?"},
++    {350, "TRiVii?"}, {351, "TRiVii?"}, {352, "TRiVii?"}, {353, "TRiVii?"}, {354, "TRiVii?"}, {355, "TRiVii?"},
++    {356, "TRiVii?"}, {357, "TRiVii?"}, {358, "TRiVii?"}, {359, "TRiVii?"}, {360, "TRiVii?"}, {361, "TRiVii?"},
++    {362, "TRiVii?"}, {363, "TRiVii?"}, {364, "TRiVii?"}, {365, "TRiii"}, {366, "TRiii"}, {400, "TRi"},
++    {401, "TRii"}, {402, "TRii"}, {403, "TRii"}, {4160, "TRii?"}, {4161, "TRi?"}, {4162, "TRi?"}, {4416, ""},
++    {4417, "RK"}, {4418, "TRKi?i?"}, {4419, "TRiii*"}, {4420, "TRiii*"}, {4421, "TRi"}, {4422, "TRi"},
++    {4423, "TRiiii*"}, {4424, "TRiiii*"}, {4425, "TRiin"}, {4426, "iii?i?i?"}, {4428, "TRi"}, {4429, "TRi"},
++    {4430, "TRi"}, {4431, "TRiiii?"}, {4432, "TRii"}, {4433, "TRiei*"}, {4434, "TRiiiiiiiO?O?"},
++    {4445, "iiiiiiiiiii"}, {4446, "ii"}, {4447, "TRi"}, {4448, ""}, {4449, ""}, {4450, "TRiiW?"}, {4451, "TRiiW?"},
++    {4452, "TRiiW?"}, {4453, "TRiiiW?"}, {4454, "TRiiiW?"}, {4455, "TRiiiW?"}, {4456, "Riiiii"}, {4457, "TRiii?O?"},
++    {4458, "iiii?O?"}, {4459, "TRiiiX?"}, {4460, "TRi"}, {4461, "TRi"}, {4462, "TRi"}, {4463, "TRi"}, {4472, "R"},
++    {4473, "iiiiiiii"}, {4474, "i"}, {4475, "ii"}, {4476, "i"}, {4477, "TRi"}, {4479, "TRii"}, {5000, "TRiVi"},
++    {5001, "TRiVi"}, {5002, "TRiVi"}, {5003, "TRiVi"}, {5004, "TRiVi"}, {5005, "TRiVi"}, {5006, "TRiVi"},
++    {5007, "TRiVi"}, {5011, "TRii"}, {5012, "TRiii"}, {5056, "TRi"}, {5074, "TRiii"}, {5075, "i"}, {5076, "Ri"},
++    {5078, "TRi"}, {5090, "TRi"}, {5101, "TRii"}, {5103, "Rs"}, {5104, "Rs"}, {5110, "TRi"}, {5111, "TRi"},
++    {5249, "iiiiiiiiiiiiii"}, {5250, "iiiiiiiiiiiii"}, {5251, "iiiiiii"}, {5252, "TRi"}, {5253, "TRi"},
++    {5254, "TRi"}, {5255, "TRi"}, {5256, "iiiiiiiiiiiii"}, {5257, "TRi"}, {5258, "TRi"}, {5259, "i"},
++    {5260, "iiiiiiiiiiii"}, {5261, "iiiiiiiiiiiii"}, {5262, "iiiiiiiiiiii"}, {5263, "iiiiii"}, {5264, "ii"},
++    {5265, "TRi"}, {5266, "ii"}, {5267, "TRi"}, {5268, "TRi"}, {5269, "TRi"}, {5270, "TRi"}, {5271, "TRi"},
++    {5272, "TRi"}, {5273, "TRi"}, {5274, "TRi"}, {5275, "TRi"}, {5276, "TRi"}, {5277, "TRi"}, {5278, "TRi"},
++    {5279, "ii?i?"}, {5280, "ii"}, {5281, "R"}, {5283, "TRiiiiQ?"}, {5288, "Rii"}, {5289, "TRiiiiiiiiii?X?"},
++    {5290, "iiiiiii?"}, {5291, "iii"}, {5292, "TRiiiiiiiiiiiii?X?"}, {5293, "TRi"}, {5294, "iiii?"}, {5295, "ii"},
++    {5296, "TRi"}, {5299, "ii"}, {5300, "TRiiiii"}, {5301, "TRiiiii"}, {5302, "TRiiO?"}, {5303, "iiiO?"},
++    {5334, "TRii"}, {5335, ""}, {5336, ""}, {5337, "iiiiiiiiiii"}, {5338, "iiiiiiiiiiii"}, {5339, "iiiiiiiiiiii"},
++    {5340, "TRii"}, {5341, "R"}, {5344, "ii"}, {5345, "TRii"}, {5346, "TRi"}, {5358, "Riiii"}, {5359, "TRiiiO?"},
++    {5360, "iiiiO?"}, {5361, "TRiii"}, {5362, "TRi"}, {5364, ""}, {5365, ""}, {5366, "TRiYi"}, {5367, "TRiiiOZ"},
++    {5368, "iiiOZ"}, {5369, "TRiii*"}, {5370, "Rii"}, {5371, "Riii*"}, {5372, "TR"}, {5373, "TRii*"},
++    {5374, "TRii*"}, {5375, "TRii*"}, {5376, "TRii"}, {5377, "TR"}, {5378, "TRii*"}, {5379, "TRii*"}, {5380, ""},
++    {5381, "TR"}, {5382, "TRiiiii"}, {5384, "TRii*"}, {5390, "TRi"}, {5391, "TRi"}, {5392, "TRi"}, {5393, "TRi"},
++    {5394, "TRi"}, {5395, "TRi"}, {5396, "TRi"}, {5397, "n"}, {5398, "TRiiii0?"}, {5427, "TRii"}, {5428, "TRii"},
++    {5429, "TRii"}, {5430, "TRii"}, {5431, "TRii"}, {5432, "TRi"}, {5433, "TRi"}, {5434, "TRi"}, {5435, "TRi"},
++    {5436, "TRi"}, {5437, "TRi"}, {5438, "TRii"}, {5439, "TRii"}, {5614, "TRiiii"}, {5615, "TRiiii"}, {5630, "i"},
++    {5631, "TRii"}, {5632, "iP"}, {5633, "inP"}, {6016, "TRi"}, {6017, "TRi"}, {6018, "TRii"}, {6019, "TRii"},
++    {6020, "TRii"}, {6021, "TRii"}, {6022, "TRii"}, {6023, "TRii"}, {6024, "TRii"}, {6025, "TRii"}, {6026, "TRi"},
++    {6027, "TRii"}, {6028, "TRii"}, {6029, "TRi"}, {6030, "TRi"}, {6031, "TRii"}, {6032, "TRii"}, {6035, "TRiiii"},
++    {6145, "TRi"}, {6401, "TRiVi"}, {6402, "TRiVi"}, {6403, "TRiVi"}, {6404, "TRiVi"}, {6405, "TRiVi"},
++    {6406, "TRiVi"}, {6407, "TRiVi"}, {6408, "TRiVi"},
++};
++
++// letter, first, last (a bit set: all known bits in both, then one row per bit that has operands)
++constexpr EnumRow Enums[] = {
++    // SourceLanguage
++    {'A', false, 0u, 13u, ""},
++    // AddressingModel
++    {'B', false, 0u, 0u, ""},
++    {'B', false, 5348u, 5348u, ""},
++    // MemoryModel
++    {'C', false, 0u, 1u, ""},
++    {'C', false, 3u, 3u, ""},
++    // ExecutionModel
++    {'D', false, 0u, 5u, ""},
++    {'D', false, 5267u, 5268u, ""},
++    {'D', false, 5313u, 5318u, ""},
++    {'D', false, 5364u, 5365u, ""},
++    // ExecutionMode
++    {'E', false, 0u, 0u, "n"},
++    {'E', false, 1u, 12u, ""},
++    {'E', false, 14u, 16u, ""},
++    {'E', false, 17u, 17u, "nnn"},
++    {'E', false, 19u, 25u, ""},
++    {'E', false, 26u, 26u, "n"},
++    {'E', false, 27u, 29u, ""},
++    {'E', false, 35u, 36u, "n"},
++    {'E', false, 37u, 37u, "i"},
++    {'E', false, 38u, 38u, "iii"},
++    {'E', false, 4169u, 4171u, ""},
++    {'E', false, 4421u, 4421u, ""},
++    {'E', false, 4446u, 4446u, ""},
++    {'E', false, 4459u, 4463u, "n"},
++    {'E', false, 5017u, 5017u, ""},
++    {'E', false, 5027u, 5027u, ""},
++    {'E', false, 5069u, 5069u, ""},
++    {'E', false, 5070u, 5071u, "i"},
++    {'E', false, 5072u, 5072u, "iii"},
++    {'E', false, 5073u, 5073u, "i"},
++    {'E', false, 5077u, 5077u, "iii"},
++    {'E', false, 5079u, 5084u, ""},
++    {'E', false, 5088u, 5089u, ""},
++    {'E', false, 5102u, 5102u, "ii"},
++    {'E', false, 5269u, 5269u, ""},
++    {'E', false, 5270u, 5270u, "n"},
++    {'E', false, 5289u, 5290u, ""},
++    {'E', false, 5298u, 5298u, ""},
++    {'E', false, 5366u, 5371u, ""},
++    {'E', false, 6023u, 6023u, ""},
++    {'E', false, 6028u, 6028u, "ii"},
++    // Capability
++    {'F', false, 0u, 6u, ""},
++    {'F', false, 9u, 12u, ""},
++    {'F', false, 14u, 15u, ""},
++    {'F', false, 18u, 18u, ""},
++    {'F', false, 21u, 25u, ""},
++    {'F', false, 27u, 37u, ""},
++    {'F', false, 39u, 57u, ""},
++    {'F', false, 61u, 71u, ""},
++    {'F', false, 4165u, 4168u, ""},
++    {'F', false, 4174u, 4176u, ""},
++    {'F', false, 4191u, 4191u, ""},
++    {'F', false, 4201u, 4201u, ""},
++    {'F', false, 4212u, 4213u, ""},
++    {'F', false, 4422u, 4423u, ""},
++    {'F', false, 4427u, 4431u, ""},
++    {'F', false, 4433u, 4437u, ""},
++    {'F', false, 4439u, 4439u, ""},
++    {'F', false, 4441u, 4442u, ""},
++    {'F', false, 4445u, 4445u, ""},
++    {'F', false, 4447u, 4450u, ""},
++    {'F', false, 4464u, 4468u, ""},
++    {'F', false, 4471u, 4473u, ""},
++    {'F', false, 4478u, 4479u, ""},
++    {'F', false, 4484u, 4486u, ""},
++    {'F', false, 4495u, 4496u, ""},
++    {'F', false, 4498u, 4498u, ""},
++    {'F', false, 5008u, 5010u, ""},
++    {'F', false, 5013u, 5013u, ""},
++    {'F', false, 5015u, 5016u, ""},
++    {'F', false, 5055u, 5055u, ""},
++    {'F', false, 5067u, 5067u, ""},
++    {'F', false, 5087u, 5087u, ""},
++    {'F', false, 5112u, 5112u, ""},
++    {'F', false, 5114u, 5114u, ""},
++    {'F', false, 5116u, 5118u, ""},
++    {'F', false, 5249u, 5249u, ""},
++    {'F', false, 5251u, 5251u, ""},
++    {'F', false, 5254u, 5255u, ""},
++    {'F', false, 5259u, 5260u, ""},
++    {'F', false, 5265u, 5266u, ""},
++    {'F', false, 5282u, 5284u, ""},
++    {'F', false, 5288u, 5288u, ""},
++    {'F', false, 5291u, 5291u, ""},
++    {'F', false, 5297u, 5297u, ""},
++    {'F', false, 5301u, 5312u, ""},
++    {'F', false, 5336u, 5336u, ""},
++    {'F', false, 5340u, 5341u, ""},
++    {'F', false, 5345u, 5347u, ""},
++    {'F', false, 5350u, 5350u, ""},
++    {'F', false, 5353u, 5353u, ""},
++    {'F', false, 5357u, 5357u, ""},
++    {'F', false, 5363u, 5363u, ""},
++    {'F', false, 5372u, 5373u, ""},
++    {'F', false, 5378u, 5381u, ""},
++    {'F', false, 5383u, 5383u, ""},
++    {'F', false, 5390u, 5391u, ""},
++    {'F', false, 5394u, 5394u, ""},
++    {'F', false, 5404u, 5404u, ""},
++    {'F', false, 5409u, 5409u, ""},
++    {'F', false, 5414u, 5414u, ""},
++    {'F', false, 5418u, 5419u, ""},
++    {'F', false, 5430u, 5435u, ""},
++    {'F', false, 5437u, 5437u, ""},
++    {'F', false, 5439u, 5439u, ""},
++    {'F', false, 5568u, 5570u, ""},
++    {'F', false, 5579u, 5579u, ""},
++    {'F', false, 5582u, 5584u, ""},
++    {'F', false, 5603u, 5604u, ""},
++    {'F', false, 5606u, 5606u, ""},
++    {'F', false, 5612u, 5613u, ""},
++    {'F', false, 5616u, 5616u, ""},
++    {'F', false, 5619u, 5619u, ""},
++    {'F', false, 5629u, 5629u, ""},
++    {'F', false, 5696u, 5698u, ""},
++    {'F', false, 5817u, 5817u, ""},
++    {'F', false, 5821u, 5821u, ""},
++    {'F', false, 5824u, 5824u, ""},
++    {'F', false, 5844u, 5845u, ""},
++    {'F', false, 5886u, 5886u, ""},
++    {'F', false, 5888u, 5888u, ""},
++    {'F', false, 5892u, 5892u, ""},
++    {'F', false, 5897u, 5898u, ""},
++    {'F', false, 5904u, 5904u, ""},
++    {'F', false, 5906u, 5906u, ""},
++    {'F', false, 5908u, 5908u, ""},
++    {'F', false, 5910u, 5910u, ""},
++    {'F', false, 5916u, 5916u, ""},
++    {'F', false, 5920u, 5920u, ""},
++    {'F', false, 5922u, 5922u, ""},
++    {'F', false, 5935u, 5935u, ""},
++    {'F', false, 5939u, 5939u, ""},
++    {'F', false, 5943u, 5943u, ""},
++    {'F', false, 5945u, 5945u, ""},
++    {'F', false, 5948u, 5948u, ""},
++    {'F', false, 6016u, 6020u, ""},
++    {'F', false, 6022u, 6022u, ""},
++    {'F', false, 6024u, 6026u, ""},
++    {'F', false, 6029u, 6029u, ""},
++    {'F', false, 6033u, 6034u, ""},
++    {'F', false, 6089u, 6089u, ""},
++    {'F', false, 6094u, 6095u, ""},
++    {'F', false, 6114u, 6115u, ""},
++    {'F', false, 6141u, 6141u, ""},
++    {'F', false, 6144u, 6144u, ""},
++    {'F', false, 6162u, 6162u, ""},
++    {'F', false, 6169u, 6169u, ""},
++    {'F', false, 6171u, 6171u, ""},
++    {'F', false, 6174u, 6174u, ""},
++    {'F', false, 6187u, 6187u, ""},
++    {'F', false, 6189u, 6189u, ""},
++    {'F', false, 6220u, 6220u, ""},
++    {'F', false, 6228u, 6228u, ""},
++    {'F', false, 6236u, 6236u, ""},
++    {'F', false, 6241u, 6241u, ""},
++    {'F', false, 6243u, 6243u, ""},
++    {'F', false, 6245u, 6245u, ""},
++    {'F', false, 6400u, 6400u, ""},
++    {'F', false, 6425u, 6425u, ""},
++    {'F', false, 6427u, 6427u, ""},
++    {'F', false, 6441u, 6441u, ""},
++    {'F', false, 6460u, 6460u, ""},
++    {'F', false, 6528u, 6528u, ""},
++    // FPEncoding
++    {'G', false, 0u, 0u, ""},
++    {'G', false, 4214u, 4215u, ""},
++    // Dim
++    {'H', false, 0u, 6u, ""},
++    {'H', false, 4173u, 4173u, ""},
++    // ImageFormat
++    {'I', false, 0u, 41u, ""},
++    // StorageClass
++    {'K', false, 0u, 12u, ""},
++    {'K', false, 4172u, 4172u, ""},
++    {'K', false, 5068u, 5068u, ""},
++    {'K', false, 5328u, 5329u, ""},
++    {'K', false, 5338u, 5339u, ""},
++    {'K', false, 5342u, 5343u, ""},
++    {'K', false, 5349u, 5349u, ""},
++    {'K', false, 5385u, 5385u, ""},
++    {'K', false, 5402u, 5402u, ""},
++    // SamplerAddressingMode
++    {'L', false, 0u, 4u, ""},
++    // SamplerFilterMode
++    {'M', false, 0u, 1u, ""},
++    // FunctionControl, a bit set
++    {'N', true, 65551u, 65551u, ""},
++    // MemoryAccess, a bit set
++    {'O', true, 63u, 63u, ""},
++    {'O', true, 2u, 2u, "n"},
++    {'O', true, 8u, 8u, "i"},
++    {'O', true, 16u, 16u, "i"},
++    // Decoration
++    {'P', false, 0u, 0u, ""},
++    {'P', false, 1u, 1u, "n"},
++    {'P', false, 2u, 5u, ""},
++    {'P', false, 6u, 7u, "n"},
++    {'P', false, 8u, 9u, ""},
++    {'P', false, 11u, 11u, "1"},
++    {'P', false, 13u, 21u, ""},
++    {'P', false, 23u, 26u, ""},
++    {'P', false, 27u, 27u, "i"},
++    {'P', false, 29u, 37u, "n"},
++    {'P', false, 39u, 39u, "2"},
++    {'P', false, 40u, 40u, "3"},
++    {'P', false, 41u, 41u, "s4"},
++    {'P', false, 42u, 42u, ""},
++    {'P', false, 43u, 43u, "n"},
++    {'P', false, 4216u, 4216u, ""},
++    {'P', false, 4469u, 4470u, ""},
++    {'P', false, 4487u, 4488u, ""},
++    {'P', false, 4499u, 4499u, ""},
++    {'P', false, 4999u, 4999u, ""},
++    {'P', false, 5019u, 5020u, "i"},
++    {'P', false, 5078u, 5078u, ""},
++    {'P', false, 5091u, 5091u, "i"},
++    {'P', false, 5098u, 5098u, "i"},
++    {'P', false, 5099u, 5099u, ""},
++    {'P', false, 5100u, 5100u, "i"},
++    {'P', false, 5105u, 5105u, ""},
++    {'P', false, 5248u, 5248u, ""},
++    {'P', false, 5250u, 5250u, ""},
++    {'P', false, 5252u, 5252u, ""},
++    {'P', false, 5256u, 5256u, "n"},
++    {'P', false, 5271u, 5273u, ""},
++    {'P', false, 5285u, 5285u, ""},
++    {'P', false, 5300u, 5300u, ""},
++    {'P', false, 5355u, 5356u, ""},
++    {'P', false, 5386u, 5386u, ""},
++    {'P', false, 5398u, 5401u, ""},
++    {'P', false, 5634u, 5634u, "i"},
++    {'P', false, 5635u, 5636u, "s"},
++    // ImageOperands, a bit set
++    {'Q', true, 98303u, 98303u, ""},
++    {'Q', true, 1u, 1u, "i"},
++    {'Q', true, 2u, 2u, "i"},
++    {'Q', true, 4u, 4u, "ii"},
++    {'Q', true, 8u, 8u, "i"},
++    {'Q', true, 16u, 16u, "i"},
++    {'Q', true, 32u, 32u, "i"},
++    {'Q', true, 64u, 64u, "i"},
++    {'Q', true, 128u, 128u, "i"},
++    {'Q', true, 256u, 256u, "i"},
++    {'Q', true, 512u, 512u, "i"},
++    {'Q', true, 65536u, 65536u, "i"},
++    // LoopControl, a bit set
++    {'S', true, 511u, 511u, ""},
++    {'S', true, 8u, 8u, "n"},
++    {'S', true, 16u, 16u, "n"},
++    {'S', true, 32u, 32u, "n"},
++    {'S', true, 64u, 64u, "n"},
++    {'S', true, 128u, 128u, "n"},
++    {'S', true, 256u, 256u, "n"},
++    // SelectionControl, a bit set
++    {'U', true, 3u, 3u, ""},
++    // GroupOperation
++    {'V', false, 0u, 3u, ""},
++    {'V', false, 6u, 8u, ""},
++    // PackedVectorFormat
++    {'W', false, 0u, 0u, ""},
++    // CooperativeMatrixOperands, a bit set
++    {'X', true, 31u, 31u, ""},
++    // CooperativeMatrixReduce, a bit set
++    {'Y', true, 7u, 7u, ""},
++    // TensorAddressingOperands, a bit set
++    {'Z', true, 3u, 3u, ""},
++    {'Z', true, 1u, 1u, "i"},
++    {'Z', true, 2u, 2u, "i"},
++    // RawAccessChainOperands, a bit set
++    {'0', true, 3u, 3u, ""},
++    // BuiltIn
++    {'1', false, 0u, 1u, ""},
++    {'1', false, 3u, 20u, ""},
++    {'1', false, 22u, 29u, ""},
++    {'1', false, 36u, 36u, ""},
++    {'1', false, 38u, 38u, ""},
++    {'1', false, 40u, 43u, ""},
++    {'1', false, 4416u, 4420u, ""},
++    {'1', false, 4424u, 4426u, ""},
++    {'1', false, 4432u, 4432u, ""},
++    {'1', false, 4438u, 4438u, ""},
++    {'1', false, 4440u, 4440u, ""},
++    {'1', false, 4444u, 4444u, ""},
++    {'1', false, 4992u, 4998u, ""},
++    {'1', false, 5014u, 5014u, ""},
++    {'1', false, 5021u, 5021u, ""},
++    {'1', false, 5073u, 5073u, ""},
++    {'1', false, 5253u, 5253u, ""},
++    {'1', false, 5257u, 5258u, ""},
++    {'1', false, 5261u, 5262u, ""},
++    {'1', false, 5264u, 5264u, ""},
++    {'1', false, 5274u, 5281u, ""},
++    {'1', false, 5286u, 5287u, ""},
++    {'1', false, 5292u, 5296u, ""},
++    {'1', false, 5299u, 5299u, ""},
++    {'1', false, 5319u, 5327u, ""},
++    {'1', false, 5330u, 5335u, ""},
++    {'1', false, 5337u, 5337u, ""},
++    {'1', false, 5344u, 5344u, ""},
++    {'1', false, 5351u, 5352u, ""},
++    {'1', false, 5359u, 5361u, ""},
++    {'1', false, 5374u, 5377u, ""},
++    {'1', false, 5396u, 5396u, ""},
++    {'1', false, 5405u, 5406u, ""},
++    {'1', false, 5420u, 5421u, ""},
++    {'1', false, 5436u, 5436u, ""},
++    {'1', false, 6021u, 6021u, ""},
++    // FPRoundingMode
++    {'2', false, 0u, 3u, ""},
++    // FPFastMathMode, a bit set
++    {'3', true, 458783u, 458783u, ""},
++    // LinkageType
++    {'4', false, 0u, 2u, ""},
++};
++
++// Operands of each GLSL.std.450 instruction; 0: no such instruction.
++constexpr uint8_t GlslOperands[] = {
++    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 2, 3, 3, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 3, 2, 3, 1, 1, 1, 1, 2, 2, 2, 2, 3};
+diff --git a/src/graphics/host_gpu/spirvModule.cpp b/src/graphics/host_gpu/spirvModule.cpp
+new file mode 100644
+index 00000000..c00c8f76
+--- /dev/null
++++ b/src/graphics/host_gpu/spirvModule.cpp
+@@ -0,0 +1,1006 @@
++#include "graphics/host_gpu/spirvModule.h"
++
++#include <algorithm>
++#include <array>
++#include <iterator>
++#include <optional>
++#include <spirv/unified1/spirv.hpp>
++#include <string_view>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++namespace Libs::Graphics::SpirvModule {
++
++namespace {
++
++struct OpRow {
++	uint16_t         opcode;
++	std::string_view operands;
++};
++struct EnumRow {
++	char             kind;
++	bool             bits;
++	uint32_t         first;
++	uint32_t         last;
++	std::string_view operands;
++};
++
++#include "graphics/host_gpu/spirvGrammar.inc"
++
++constexpr size_t   HeaderWords = 5;
++constexpr uint32_t MaxBound    = 0x3fffffu; // the specification's universal limit
++
++const OpRow* FindOp(uint32_t opcode) {
++	const auto* row = std::lower_bound(std::begin(Ops), std::end(Ops), opcode,
++	                                   [](const OpRow& op, uint32_t code) { return op.opcode < code; });
++	return row != std::end(Ops) && row->opcode == opcode ? row : nullptr;
++}
++
++std::span<const EnumRow> FindEnum(char kind) {
++	static const auto table = [] {
++		std::array<std::span<const EnumRow>, 128> result {};
++		for (size_t at = 0; at < std::size(Enums);) {
++			size_t end = at;
++			while (end < std::size(Enums) && Enums[end].kind == Enums[at].kind) end++;
++			result[static_cast<size_t>(Enums[at].kind)] = {&Enums[at], end - at};
++			at                                          = end;
++		}
++		return result;
++	}();
++	return table[static_cast<size_t>(kind)];
++}
++
++class Reader {
++public:
++	Reader(std::span<const uint32_t> module, std::string* error): m_module(module), m_error(error) {}
++
++	bool Run(const std::function<bool(const Instruction&)>& visit) {
++		if (m_module.size() < HeaderWords || m_module[0] != spv::MagicNumber) return Fail("no SPIR-V header");
++		if (m_module[1] < 0x00010000u || m_module[1] > 0x00010600u || (m_module[1] & 0xffu) != 0) {
++			return Fail("unknown SPIR-V version");
++		}
++		if (m_module[3] == 0 || m_module[3] > MaxBound || m_module[4] != 0) return Fail("bad id bound or schema");
++		for (m_at = HeaderWords; m_at < m_module.size();) {
++			const uint32_t count = m_module[m_at] >> spv::WordCountShift;
++			if (count == 0 || count > m_module.size() - m_at) return Fail("an instruction runs past the end");
++			m_words    = m_module.subspan(m_at, count);
++			m_position = 1;
++			m_operands.clear();
++			m_instruction        = {};
++			m_instruction.opcode = m_words[0] & spv::OpCodeMask;
++			const auto* op       = FindOp(m_instruction.opcode);
++			if (op == nullptr) return Fail("unknown instruction");
++			if (!Take(op->operands)) return false;
++			if (m_position != count) return Fail("too many operands");
++			Remember();
++			m_instruction.words    = m_words;
++			m_instruction.operands = m_operands;
++			if (!visit(m_instruction)) return false;
++			m_at += count;
++		}
++		return true;
++	}
++
++private:
++	bool Fail(const char* why) {
++		if (m_error != nullptr) {
++			*m_error = std::string(why) + " (word " + std::to_string(m_at) + ", instruction " +
++			           std::to_string(m_at < m_module.size() ? m_module[m_at] & spv::OpCodeMask : 0u) + ")";
++		}
++		return false;
++	}
++
++	[[nodiscard]] bool AtEnd() const { return m_position >= m_words.size(); }
++
++	bool Add(Operand::Kind kind, size_t words = 1) {
++		if (words > m_words.size() - m_position) return Fail("too few operands");
++		if (kind != Operand::Kind::Literal) {
++			const auto id = m_words[m_position];
++			if (id == 0 || id >= m_module[3]) return Fail("an id outside the bound");
++			if (kind == Operand::Kind::Type) m_instruction.type = id;
++			if (kind == Operand::Kind::Result) m_instruction.result = id;
++		}
++		m_operands.push_back({static_cast<uint16_t>(m_position), static_cast<uint16_t>(words), kind});
++		m_position += words;
++		return true;
++	}
++
++	// The words of a number of the type `type`; 0: not a number's type.
++	[[nodiscard]] size_t NumberWords(uint32_t type) const {
++		const auto found = m_number_bits.find(type);
++		return found != m_number_bits.end() ? (found->second + 31u) / 32u : 0u;
++	}
++
++	bool Take(std::string_view grammar) {
++		for (size_t i = 0; i < grammar.size(); i++) {
++			const char kind  = grammar[i];
++			const char times = i + 1 < grammar.size() ? grammar[i + 1] : ' ';
++			if (times == '*') {
++				while (!AtEnd()) {
++					if (!TakeOne(kind)) return false;
++				}
++				i++;
++			} else if (times == '?') {
++				if (!AtEnd() && !TakeOne(kind)) return false;
++				i++;
++			} else {
++				if (AtEnd()) return Fail("too few operands");
++				if (!TakeOne(kind)) return false;
++			}
++		}
++		return true;
++	}
++
++	bool TakeOne(char kind) {
++		using Kind = Operand::Kind;
++		switch (kind) {
++			case 'T': return Add(Kind::Type);
++			case 'R': return Add(Kind::Result);
++			case 'i': return Add(Kind::Id);
++			case 'n': return Add(Kind::Literal);
++			case 'x': return Add(Kind::Id) && Add(Kind::Literal);
++			case 'y': return Add(Kind::Id) && Add(Kind::Id);
++			case 's': {
++				// Ends with the first word that has a zero byte.
++				for (size_t at = m_position; at < m_words.size(); at++) {
++					const uint32_t word = m_words[at];
++					if (((word - 0x01010101u) & ~word & 0x80808080u) != 0) {
++						return Add(Kind::Literal, at + 1 - m_position);
++					}
++				}
++				return Fail("a string without an end");
++			}
++			case 'c': {
++				const auto words = NumberWords(m_instruction.type);
++				return words != 0 ? Add(Kind::Literal, words) : Fail("a constant of a type that is no number");
++			}
++			case 'w': {
++				const auto type  = m_value_type.find(m_words[1]);
++				const auto words = type != m_value_type.end() ? NumberWords(type->second) : 0u;
++				return words != 0 ? Add(Kind::Literal, words) && Add(Kind::Id) : Fail("a switch over no number");
++			}
++			case 'o': {
++				const auto* op = FindOp(m_words[m_position]);
++				if (op == nullptr || !op->operands.starts_with("TR")) return Fail("unknown constant operation");
++				return Add(Kind::Literal) && Take(op->operands.substr(2));
++			}
++			case 'e': {
++				// Which instruction set, from its import.
++				const auto set    = m_instruction_sets.find(m_words[3]);
++				const auto number = m_words[m_position];
++				if (set == m_instruction_sets.end()) return Fail("unknown extended instruction set");
++				if (set->second &&
++				    (number >= std::size(GlslOperands) || GlslOperands[number] == 0 ||
++				     GlslOperands[number] != m_words.size() - m_position - 1)) {
++					return Fail("unknown extended instruction, or a wrong number of its operands");
++				}
++				return Add(Kind::Literal);
++			}
++			default: return TakeEnum(kind);
++		}
++	}
++
++	bool TakeEnum(char kind) {
++		const auto     rows  = FindEnum(kind);
++		const uint32_t value = m_words[m_position];
++		if (rows.empty()) return Fail("the grammar has a gap");
++		if (!Add(Operand::Kind::Literal)) return false;
++		if (rows[0].bits) {
++			if ((value & ~rows[0].last) != 0) return Fail("unknown bits");
++			for (const auto& row: rows.subspan(1)) { // from the lowest bit up, as their operands follow
++				if ((value & row.first) != 0 && !Take(row.operands)) return false;
++			}
++			return true;
++		}
++		for (const auto& row: rows) {
++			if (value >= row.first && value <= row.last) return Take(row.operands);
++		}
++		return Fail("unknown value");
++	}
++
++	// What later instructions need to know to be read.
++	void Remember() {
++		switch (m_instruction.opcode) {
++			case spv::OpTypeInt:
++			case spv::OpTypeFloat: m_number_bits[m_instruction.result] = m_words[2]; break;
++			case spv::OpExtInstImport:
++				m_instruction_sets[m_instruction.result] =
++				    std::string_view(reinterpret_cast<const char*>(&m_words[2])) == "GLSL.std.450";
++				break;
++			default: break;
++		}
++		if (m_instruction.type != 0 && m_instruction.result != 0) {
++			m_value_type[m_instruction.result] = m_instruction.type;
++		}
++	}
++
++	std::span<const uint32_t>              m_module;
++	std::string*                           m_error = nullptr;
++	size_t                                 m_at    = 0;
++	std::span<const uint32_t>              m_words;
++	size_t                                 m_position = 0;
++	Instruction                            m_instruction;
++	std::vector<Operand>                   m_operands;
++	std::unordered_map<uint32_t, uint32_t> m_number_bits;      // int and float types
++	std::unordered_map<uint32_t, uint32_t> m_value_type;       // result id -> type id
++	std::unordered_map<uint32_t, bool>     m_instruction_sets; // import -> it is GLSL.std.450
++};
++
++bool IsTerminator(uint32_t op) {
++	switch (op) {
++		case spv::OpBranch:
++		case spv::OpBranchConditional:
++		case spv::OpSwitch:
++		case spv::OpReturn:
++		case spv::OpReturnValue:
++		case spv::OpKill:
++		case spv::OpUnreachable:
++		case spv::OpTerminateInvocation:
++		case spv::OpIgnoreIntersectionKHR:
++		case spv::OpTerminateRayKHR:
++		case spv::OpEmitMeshTasksEXT: return true;
++		default: return false;
++	}
++}
++
++// The sections of a module, in the order the specification asks for.
++enum Section : uint32_t {
++	Capabilities, Extensions, Imports, Model, EntryPoints, Modes, Sources, Names, Processed, Annotations, Globals, Functions
++};
++
++std::optional<Section> SectionOf(uint32_t op) {
++	switch (op) {
++		case spv::OpCapability: return Capabilities;
++		case spv::OpExtension: return Extensions;
++		case spv::OpExtInstImport: return Imports;
++		case spv::OpMemoryModel: return Model;
++		case spv::OpEntryPoint: return EntryPoints;
++		case spv::OpExecutionMode:
++		case spv::OpExecutionModeId: return Modes;
++		case spv::OpString:
++		case spv::OpSourceExtension:
++		case spv::OpSource:
++		case spv::OpSourceContinued: return Sources;
++		case spv::OpName:
++		case spv::OpMemberName: return Names;
++		case spv::OpModuleProcessed: return Processed;
++		case spv::OpDecorate:
++		case spv::OpMemberDecorate:
++		case spv::OpDecorationGroup:
++		case spv::OpGroupDecorate:
++		case spv::OpGroupMemberDecorate:
++		case spv::OpDecorateId:
++		case spv::OpDecorateString:
++		case spv::OpMemberDecorateString: return Annotations;
++		case spv::OpFunction: return Functions;
++		default: return std::nullopt; // types, constants and global variables, or part of a function
++	}
++}
++
++bool IsGlobalDeclaration(uint32_t op) {
++	return (op >= spv::OpTypeVoid && op <= spv::OpTypeForwardPointer) ||
++	       (op >= spv::OpConstantTrue && op <= spv::OpSpecConstantOp) || op == spv::OpVariable ||
++	       op == spv::OpUndef || op == spv::OpTypeAccelerationStructureKHR || op == spv::OpTypeRayQueryKHR ||
++	       op == spv::OpTypeCooperativeMatrixKHR;
++}
++
++class Checker {
++public:
++	Checker(std::span<const uint32_t> module, std::string* error): m_module(module), m_error(error) {}
++
++	bool Run() {
++		m_defined.resize(m_module.size() > 3 && m_module[3] <= MaxBound ? m_module[3] : 0u, None);
++		if (!Read(m_module, [this](const Instruction& in) { return Collect(in); }, m_error)) return false;
++		if (!Layout()) return false;
++		for (auto& function: m_functions) {
++			if (!Graph(function)) return false;
++		}
++		for (m_now = 0; m_now < m_list.size(); m_now++) {
++			if (!Uses(m_list[m_now]) || !Types(m_list[m_now])) return false;
++		}
++		return Interfaces();
++	}
++
++private:
++	static constexpr uint32_t None = ~0u;
++
++	struct Line {
++		uint32_t opcode, type, result;
++		uint32_t start, words;            // in the module
++		uint32_t operands, operand_count; // in m_operands
++		uint32_t function = None;
++		uint32_t block    = None;
++	};
++	struct Block {
++		uint32_t              label = 0, first = 0, last = 0; // lines; the last one ends it
++		std::vector<uint32_t> after, before;
++		uint32_t              dominator = None;
++		uint32_t              order     = None; // reverse postorder; None: unreachable
++	};
++	struct Function {
++		uint32_t                               line = 0, end = 0;
++		std::vector<uint32_t>                  parameters; // their types
++		std::vector<Block>                     blocks;
++		std::unordered_map<uint32_t, uint32_t> labels;
++	};
++
++	bool Fail(const char* why) const {
++		if (m_error != nullptr) {
++			*m_error = std::string(why) + " (instruction " +
++			           std::to_string(m_now < m_list.size() ? m_list[m_now].opcode : 0u) + " at word " +
++			           std::to_string(m_now < m_list.size() ? m_list[m_now].start : 0u) + ")";
++		}
++		return false;
++	}
++
++	bool Collect(const Instruction& in) {
++		m_now = static_cast<uint32_t>(m_list.size());
++		m_list.push_back({in.opcode, in.type, in.result, static_cast<uint32_t>(in.words.data() - m_module.data()),
++		                  static_cast<uint32_t>(in.words.size()), static_cast<uint32_t>(m_operands.size()),
++		                  static_cast<uint32_t>(in.operands.size())});
++		m_operands.insert(m_operands.end(), in.operands.begin(), in.operands.end());
++		if (in.result != 0) {
++			if (m_defined[in.result] != None) return Fail("an id is defined twice");
++			m_defined[in.result] = m_now;
++		}
++		return true;
++	}
++
++	[[nodiscard]] uint32_t Word(const Line& line, uint32_t at) const { return m_module[line.start + at]; }
++	[[nodiscard]] const Line* Def(uint32_t id) const {
++		return id < m_defined.size() && m_defined[id] != None ? &m_list[m_defined[id]] : nullptr;
++	}
++	[[nodiscard]] uint32_t TypeOf(uint32_t id) const {
++		const auto* def = Def(id);
++		return def != nullptr ? def->type : 0u;
++	}
++	[[nodiscard]] bool Is(uint32_t id, uint32_t opcode) const {
++		const auto* def = Def(id);
++		return def != nullptr && def->opcode == opcode;
++	}
++
++	bool Layout() {
++		uint32_t section = Capabilities;
++		uint32_t models  = 0;
++		Block*   block   = nullptr;
++		for (m_now = 0; m_now < m_list.size(); m_now++) {
++			auto& line = m_list[m_now];
++			if (section == Functions && m_functions.back().end == 0) {
++				auto& function = m_functions.back();
++				line.function  = static_cast<uint32_t>(m_functions.size() - 1);
++				if (line.opcode == spv::OpFunctionEnd) {
++					if (block != nullptr) return Fail("a function ends inside a block");
++					function.end = m_now;
++				} else if (line.opcode == spv::OpFunctionParameter) {
++					if (!function.blocks.empty()) return Fail("a parameter after the first block");
++					function.parameters.push_back(line.type);
++				} else if (line.opcode == spv::OpLabel) {
++					if (block != nullptr) return Fail("a block without an end");
++					function.labels[line.result] = static_cast<uint32_t>(function.blocks.size());
++					block                        = &function.blocks.emplace_back();
++					block->label                 = line.result;
++					block->first                 = m_now;
++				} else if (block == nullptr && line.opcode != spv::OpLine && line.opcode != spv::OpNoLine) {
++					return Fail("an instruction outside a block");
++				} else if (SectionOf(line.opcode) || (IsGlobalDeclaration(line.opcode) &&
++				                                      line.opcode != spv::OpVariable && line.opcode != spv::OpUndef)) {
++					return Fail("a declaration inside a function");
++				}
++				if (block != nullptr) {
++					line.block = static_cast<uint32_t>(function.blocks.size() - 1);
++					if (IsTerminator(line.opcode)) {
++						block->last = m_now;
++						block       = nullptr;
++					}
++				}
++				continue;
++			}
++			if (line.opcode == spv::OpNop || line.opcode == spv::OpLine || line.opcode == spv::OpNoLine) continue;
++			if (line.opcode == spv::OpExtInst && section < Functions) { // non-semantic information
++				section = Globals;
++				continue;
++			}
++			const auto found = SectionOf(line.opcode);
++			if (!found && !IsGlobalDeclaration(line.opcode)) return Fail("an instruction outside a function");
++			const auto wanted = found.value_or(Globals);
++			if (wanted < section) return Fail("a section out of order");
++			section = wanted;
++			if (wanted == Model && ++models > 1) return Fail("two memory models");
++			if (wanted == Functions) {
++				m_functions.emplace_back().line = m_now;
++				line.function                   = static_cast<uint32_t>(m_functions.size() - 1);
++				block                           = nullptr;
++			}
++		}
++		m_now = m_list.empty() ? 0u : static_cast<uint32_t>(m_list.size() - 1);
++		if (models != 1) return Fail("no memory model");
++		if (!m_functions.empty() && m_functions.back().end == 0) return Fail("a function without an end");
++		return true;
++	}
++
++	// The blocks each one leads to, and their dominators (Cooper, Harvey and Kennedy).
++	bool Graph(Function& function) {
++		for (uint32_t index = 0; index < function.blocks.size(); index++) {
++			auto& block = function.blocks[index];
++			m_now       = block.last;
++			for (uint32_t at = block.first + 1; at <= block.last; at++) {
++				const auto& line  = m_list[at];
++				const bool  merge = line.opcode == spv::OpSelectionMerge || line.opcode == spv::OpLoopMerge;
++				if (merge && at + 1 != block.last) return Fail("a merge that is not before the block's end");
++				if (!merge && at != block.last) continue;
++				if (line.opcode == spv::OpReturnValue || line.opcode == spv::OpEmitMeshTasksEXT) continue;
++				for (uint32_t i = 0; i < line.operand_count; i++) {
++					const auto& operand = m_operands[line.operands + i];
++					if (operand.kind != Operand::Kind::Id ||
++					    (operand.offset == 1 &&
++					     (line.opcode == spv::OpBranchConditional || line.opcode == spv::OpSwitch))) {
++						continue;
++					}
++					const auto target = function.labels.find(Word(line, operand.offset));
++					if (target == function.labels.end()) return Fail("a branch to no block of the function");
++					if (merge) continue;
++					if (target->second == 0) return Fail("a branch to the first block");
++					if (std::find(block.after.begin(), block.after.end(), target->second) == block.after.end()) {
++						block.after.push_back(target->second);
++						function.blocks[target->second].before.push_back(index);
++					}
++				}
++			}
++		}
++		auto& blocks = function.blocks;
++		if (blocks.empty()) return true;
++		std::vector<uint32_t>                      order;
++		std::vector<uint8_t>                       seen(blocks.size(), 0);
++		std::vector<std::pair<uint32_t, uint32_t>> stack {{0u, 0u}};
++		seen[0] = 1;
++		while (!stack.empty()) {
++			auto& [at, next] = stack.back();
++			if (next < blocks[at].after.size()) {
++				const auto to = blocks[at].after[next++];
++				if (seen[to] == 0) {
++					seen[to] = 1;
++					stack.emplace_back(to, 0u);
++				}
++			} else {
++				order.push_back(at);
++				stack.pop_back();
++			}
++		}
++		std::reverse(order.begin(), order.end());
++		for (uint32_t i = 0; i < order.size(); i++) blocks[order[i]].order = i;
++		blocks[0].dominator = 0;
++		for (bool changed = true; changed;) {
++			changed = false;
++			for (size_t i = 1; i < order.size(); i++) {
++				uint32_t dominator = None;
++				for (const auto from: blocks[order[i]].before) {
++					if (blocks[from].dominator == None) continue;
++					if (dominator == None) {
++						dominator = from;
++						continue;
++					}
++					uint32_t other = from;
++					while (other != dominator) {
++						while (blocks[other].order > blocks[dominator].order) other = blocks[other].dominator;
++						while (blocks[dominator].order > blocks[other].order) dominator = blocks[dominator].dominator;
++					}
++				}
++				if (blocks[order[i]].dominator != dominator) {
++					blocks[order[i]].dominator = dominator;
++					changed                    = true;
++				}
++			}
++		}
++		return true;
++	}
++
++	[[nodiscard]] static bool Dominates(const Function& function, uint32_t over, uint32_t under) {
++		if (function.blocks[under].order == None) return true; // never runs
++		while (under != over && under != 0) under = function.blocks[under].dominator;
++		return under == over;
++	}
++
++	// Whether the value `def` exists where the block's code reaches `line` (or the block's end).
++	[[nodiscard]] bool Reaches(const Line& def, uint32_t def_at, uint32_t function, uint32_t block, uint32_t at) const {
++		if (def.function == None || def.opcode == spv::OpFunction) return true;
++		if (def.function != function) return false;
++		if (def.block == None) return true; // a parameter
++		if (def.block == block) return def_at < at;
++		return Dominates(m_functions[function], def.block, block);
++	}
++
++	bool Uses(const Line& line) {
++		bool forward = false; // may name ids that come later
++		switch (line.opcode) {
++			case spv::OpEntryPoint:
++			case spv::OpExecutionMode:
++			case spv::OpExecutionModeId:
++			case spv::OpName:
++			case spv::OpMemberName:
++			case spv::OpDecorate:
++			case spv::OpDecorateId:
++			case spv::OpDecorateString:
++			case spv::OpMemberDecorate:
++			case spv::OpMemberDecorateString:
++			case spv::OpGroupDecorate:
++			case spv::OpGroupMemberDecorate:
++			case spv::OpTypeForwardPointer:
++			case spv::OpTypeStruct:
++			case spv::OpPhi:
++			case spv::OpLoopMerge:
++			case spv::OpSelectionMerge:
++			case spv::OpBranch:
++			case spv::OpBranchConditional:
++			case spv::OpSwitch:
++			case spv::OpFunctionCall: forward = true; break;
++			default: break;
++		}
++		for (uint32_t i = 0; i < line.operand_count; i++) {
++			const auto& operand = m_operands[line.operands + i];
++			if (operand.kind == Operand::Kind::Literal || operand.kind == Operand::Kind::Result) continue;
++			const auto  id  = Word(line, operand.offset);
++			const auto* def = Def(id);
++			if (def == nullptr) return Fail("an id that nothing defines");
++			const auto at = m_defined[id];
++			if (operand.kind == Operand::Kind::Type && (def->type != 0 || at > m_now)) return Fail("no type");
++			if (forward && at > m_now &&
++			    !(operand.offset == 1 && (line.opcode == spv::OpBranchConditional || line.opcode == spv::OpSwitch)) &&
++			    !(line.opcode == spv::OpFunctionCall && operand.offset != 3)) {
++				continue;
++			}
++			if (line.block == None) {
++				if (at > m_now) return Fail("an id used before it is defined");
++				if (def->block != None && !forward) return Fail("a value of a function used outside it");
++				continue;
++			}
++			if (operand.kind == Operand::Kind::Id && def->type == 0 && def->opcode != spv::OpLabel &&
++			    def->opcode != spv::OpExtInstImport && def->opcode != spv::OpString) {
++				return Fail("a type used as a value");
++			}
++			if (line.opcode == spv::OpPhi || def->opcode == spv::OpLabel) continue; // Phi(), Graph()
++			if (!Reaches(*def, at, line.function, line.block, m_now)) {
++				return Fail("a value used where it may not exist");
++			}
++		}
++		return true;
++	}
++
++	struct Shape {
++		uint32_t kind  = 0; // OpTypeInt, OpTypeFloat or OpTypeBool; 0: something else
++		uint32_t bits  = 0;
++		uint32_t count = 0;
++		bool     operator==(const Shape&) const = default;
++	};
++	[[nodiscard]] Shape ShapeOf(uint32_t type) const {
++		const auto* def = Def(type);
++		if (def == nullptr) return {};
++		uint32_t count = 1;
++		if (def->opcode == spv::OpTypeVector) {
++			count = Word(*def, 3);
++			def   = Def(Word(*def, 2));
++		}
++		if (def == nullptr) return {};
++		if (def->opcode == spv::OpTypeBool) return {def->opcode, 1, count};
++		if (def->opcode != spv::OpTypeInt && def->opcode != spv::OpTypeFloat) return {};
++		return {def->opcode, Word(*def, 2), count};
++	}
++	[[nodiscard]] std::optional<uint32_t> Constant(uint32_t id) const {
++		const auto* def = Def(id);
++		if (def == nullptr || def->opcode != spv::OpConstant || ShapeOf(def->type).kind != spv::OpTypeInt) {
++			return std::nullopt;
++		}
++		return Word(*def, 3);
++	}
++	// The type of a member; 0: there is none.
++	[[nodiscard]] uint32_t Member(uint32_t type, std::optional<uint32_t> index) const {
++		const auto* def = Def(type);
++		if (def == nullptr) return 0;
++		switch (def->opcode) {
++			case spv::OpTypeStruct:
++				return index && *index < def->words - 2 ? Word(*def, 2 + *index) : 0u;
++			case spv::OpTypeVector:
++			case spv::OpTypeMatrix: return !index || *index < Word(*def, 3) ? Word(*def, 2) : 0u;
++			case spv::OpTypeArray: {
++				const auto length = Constant(Word(*def, 3));
++				return !index || !length || *index < *length ? Word(*def, 2) : 0u;
++			}
++			case spv::OpTypeRuntimeArray:
++			case spv::OpTypeCooperativeMatrixKHR: return Word(*def, 2);
++			default: return 0;
++		}
++	}
++	[[nodiscard]] const Line* Pointer(uint32_t type) const {
++		return Is(type, spv::OpTypePointer) ? Def(type) : nullptr;
++	}
++
++	bool Types(const Line& line) {
++		const auto type_of = [&](uint32_t at) { return TypeOf(Word(line, at)); };
++		switch (line.opcode) {
++			case spv::OpTypeArray: {
++				const auto length = Constant(Word(line, 3));
++				if ((length && *length == 0) || ShapeOf(type_of(3)).kind != spv::OpTypeInt) return Fail("a bad array length");
++				return IsType(Word(line, 2));
++			}
++			case spv::OpTypeVector:
++				if (ShapeOf(Word(line, 2)).count != 1 || ShapeOf(Word(line, 2)).kind == 0) return Fail("a bad vector");
++				return true;
++			case spv::OpTypeRuntimeArray: return IsType(Word(line, 2));
++			case spv::OpTypePointer: return IsType(Word(line, 3));
++			case spv::OpTypeStruct:
++			case spv::OpTypeFunction:
++				for (uint32_t at = 2; at < line.words; at++) {
++					if (!IsType(Word(line, at))) return false;
++				}
++				return true;
++			case spv::OpConstantTrue:
++			case spv::OpConstantFalse:
++				return ShapeOf(line.type) == Shape {spv::OpTypeBool, 1, 1} || Fail("a truth value of another type");
++			case spv::OpConstantComposite:
++			case spv::OpCompositeConstruct: return Composite(line);
++			case spv::OpVariable: {
++				const auto* pointer = Pointer(line.type);
++				if (pointer == nullptr || Word(*pointer, 2) != Word(line, 3)) return Fail("a variable of the wrong type");
++				if ((Word(line, 3) == spv::StorageClassFunction) != (line.function != None)) {
++					return Fail("a variable in the wrong place");
++				}
++				if (line.function != None && line.block != 0) return Fail("a variable after the first block");
++				if (line.words > 4) {
++					const auto* value = Def(Word(line, 4));
++					if (value == nullptr || value->type != Word(*pointer, 3) || value->function != None) {
++						return Fail("a bad first value");
++					}
++				}
++				return true;
++			}
++			case spv::OpLoad: {
++				const auto* pointer = Pointer(type_of(3));
++				return (pointer != nullptr && Word(*pointer, 3) == line.type) || Fail("a load of the wrong type");
++			}
++			case spv::OpStore: {
++				const auto* pointer = Pointer(type_of(1));
++				return (pointer != nullptr && Word(*pointer, 3) == type_of(2) && type_of(2) != 0) ||
++				       Fail("a store of the wrong type");
++			}
++			case spv::OpAccessChain:
++			case spv::OpInBoundsAccessChain:
++			case spv::OpPtrAccessChain: return Chain(line);
++			case spv::OpAtomicLoad:
++			case spv::OpAtomicStore:
++			case spv::OpAtomicExchange:
++			case spv::OpAtomicCompareExchange:
++			case spv::OpAtomicIIncrement:
++			case spv::OpAtomicIDecrement:
++			case spv::OpAtomicIAdd:
++			case spv::OpAtomicISub:
++			case spv::OpAtomicSMin:
++			case spv::OpAtomicUMin:
++			case spv::OpAtomicSMax:
++			case spv::OpAtomicUMax:
++			case spv::OpAtomicAnd:
++			case spv::OpAtomicOr:
++			case spv::OpAtomicXor:
++			case spv::OpAtomicFMinEXT:
++			case spv::OpAtomicFMaxEXT:
++			case spv::OpAtomicFAddEXT: {
++				const bool  store   = line.opcode == spv::OpAtomicStore;
++				const auto* pointer = Pointer(type_of(store ? 1 : 3));
++				const auto  value   = store ? type_of(4) : line.type;
++				if (pointer == nullptr || Word(*pointer, 3) != value) return Fail("an atomic access of the wrong type");
++				for (uint32_t at = 6 + (line.opcode == spv::OpAtomicCompareExchange ? 1u : 0u); !store && at < line.words; at++) {
++					if (type_of(at) != value) return Fail("an atomic access of the wrong type");
++				}
++				return true;
++			}
++			case spv::OpCompositeExtract:
++			case spv::OpCompositeInsert: {
++				const bool insert = line.opcode == spv::OpCompositeInsert;
++				uint32_t   type   = type_of(insert ? 4 : 3);
++				if (insert && type != line.type) return Fail("an insertion of the wrong type");
++				for (uint32_t at = insert ? 5 : 4; at < line.words; at++) type = Member(type, Word(line, at));
++				return (type != 0 && type == (insert ? type_of(3) : line.type)) || Fail("no such member");
++			}
++			case spv::OpVectorShuffle: {
++				const auto a = ShapeOf(type_of(3)), b = ShapeOf(type_of(4)), out = ShapeOf(line.type);
++				bool       ok = out.count == line.words - 5 && a.kind == out.kind && b.kind == out.kind && a.bits == out.bits;
++				for (uint32_t at = 5; at < line.words; at++) {
++					ok = ok && (Word(line, at) == None || Word(line, at) < a.count + b.count);
++				}
++				return ok || Fail("a bad shuffle");
++			}
++			case spv::OpVectorExtractDynamic:
++				return (Member(type_of(3), std::nullopt) == line.type && ShapeOf(type_of(4)).kind == spv::OpTypeInt) ||
++				       Fail("a bad vector element");
++			case spv::OpCopyObject: return type_of(3) == line.type || Fail("a copy of the wrong type");
++			case spv::OpFAdd:
++			case spv::OpFSub:
++			case spv::OpFMul:
++			case spv::OpFDiv:
++			case spv::OpFRem:
++			case spv::OpFMod:
++			case spv::OpFNegate: return Same(line, spv::OpTypeFloat, true);
++			case spv::OpIAdd:
++			case spv::OpISub:
++			case spv::OpIMul:
++			case spv::OpSDiv:
++			case spv::OpSRem:
++			case spv::OpSMod:
++			case spv::OpSNegate:
++			case spv::OpNot:
++			case spv::OpBitwiseAnd:
++			case spv::OpBitwiseOr:
++			case spv::OpBitwiseXor: return Same(line, spv::OpTypeInt, false);
++			case spv::OpUDiv:
++			case spv::OpUMod: return Same(line, spv::OpTypeInt, true);
++			case spv::OpLogicalAnd:
++			case spv::OpLogicalOr:
++			case spv::OpLogicalEqual:
++			case spv::OpLogicalNotEqual:
++			case spv::OpLogicalNot: return Same(line, spv::OpTypeBool, true);
++			case spv::OpShiftLeftLogical:
++			case spv::OpShiftRightLogical:
++			case spv::OpShiftRightArithmetic: {
++				const auto out = ShapeOf(line.type), base = ShapeOf(type_of(3)), shift = ShapeOf(type_of(4));
++				return (out.kind == spv::OpTypeInt && out == base && shift.kind == out.kind && shift.count == out.count) ||
++				       Fail("a shift of the wrong type");
++			}
++			case spv::OpIEqual:
++			case spv::OpINotEqual:
++			case spv::OpUGreaterThan:
++			case spv::OpSGreaterThan:
++			case spv::OpUGreaterThanEqual:
++			case spv::OpSGreaterThanEqual:
++			case spv::OpULessThan:
++			case spv::OpSLessThan:
++			case spv::OpULessThanEqual:
++			case spv::OpSLessThanEqual: return Compare(line, spv::OpTypeInt);
++			case spv::OpFOrdEqual:
++			case spv::OpFUnordEqual:
++			case spv::OpFOrdNotEqual:
++			case spv::OpFUnordNotEqual:
++			case spv::OpFOrdLessThan:
++			case spv::OpFUnordLessThan:
++			case spv::OpFOrdGreaterThan:
++			case spv::OpFUnordGreaterThan:
++			case spv::OpFOrdLessThanEqual:
++			case spv::OpFUnordLessThanEqual:
++			case spv::OpFOrdGreaterThanEqual:
++			case spv::OpFUnordGreaterThanEqual: return Compare(line, spv::OpTypeFloat);
++			case spv::OpIsNan:
++			case spv::OpIsInf:
++				return (ShapeOf(line.type).kind == spv::OpTypeBool && ShapeOf(type_of(3)).kind == spv::OpTypeFloat &&
++				        ShapeOf(line.type).count == ShapeOf(type_of(3)).count) ||
++				       Fail("a test of the wrong type");
++			case spv::OpAny:
++			case spv::OpAll:
++				return (ShapeOf(line.type) == Shape {spv::OpTypeBool, 1, 1} && ShapeOf(type_of(3)).kind == spv::OpTypeBool) ||
++				       Fail("a test of the wrong type");
++			case spv::OpConvertFToU:
++			case spv::OpConvertFToS: return Convert(line, spv::OpTypeFloat, spv::OpTypeInt);
++			case spv::OpConvertSToF:
++			case spv::OpConvertUToF: return Convert(line, spv::OpTypeInt, spv::OpTypeFloat);
++			case spv::OpUConvert:
++			case spv::OpSConvert: return Convert(line, spv::OpTypeInt, spv::OpTypeInt);
++			case spv::OpFConvert: return Convert(line, spv::OpTypeFloat, spv::OpTypeFloat);
++			case spv::OpBitcast: {
++				const auto in = ShapeOf(type_of(3)), out = ShapeOf(line.type);
++				if (in.kind == 0 || out.kind == 0) { // to or from a pointer
++					return Pointer(line.type) != nullptr || Pointer(type_of(3)) != nullptr || Fail("a bad bitcast");
++				}
++				return (in.kind != spv::OpTypeBool && out.kind != spv::OpTypeBool &&
++				        in.bits * in.count == out.bits * out.count) ||
++				       Fail("a bitcast between sizes");
++			}
++			case spv::OpSelect: {
++				const auto condition = ShapeOf(type_of(3));
++				return (condition.kind == spv::OpTypeBool && type_of(4) == line.type && type_of(5) == line.type &&
++				        (condition.count == 1 || condition.count == ShapeOf(line.type).count)) ||
++				       Fail("a selection of the wrong type");
++			}
++			case spv::OpPhi: return Phi(line);
++			case spv::OpBranchConditional:
++				return ShapeOf(type_of(1)) == Shape {spv::OpTypeBool, 1, 1} || Fail("a branch on no truth value");
++			case spv::OpSwitch: return (ShapeOf(type_of(1)).kind == spv::OpTypeInt && ShapeOf(type_of(1)).count == 1) || Fail("a switch over no number");
++			case spv::OpFunction: {
++				const auto* type       = Def(Word(line, 4));
++				const auto& parameters = m_functions[line.function].parameters;
++				bool        ok = type != nullptr && type->opcode == spv::OpTypeFunction && Word(*type, 2) == line.type &&
++				          type->words - 3 == parameters.size();
++				for (uint32_t i = 0; ok && i < parameters.size(); i++) ok = Word(*type, 3 + i) == parameters[i];
++				return ok || Fail("a function of the wrong type");
++			}
++			case spv::OpFunctionCall: {
++				const auto* callee = Def(Word(line, 3));
++				if (callee == nullptr || callee->opcode != spv::OpFunction) return Fail("a call of no function");
++				const auto& parameters = m_functions[callee->function].parameters;
++				bool        ok         = callee->type == line.type && parameters.size() == line.words - 4;
++				for (uint32_t i = 0; ok && i < parameters.size(); i++) ok = type_of(4 + i) == parameters[i];
++				return ok || Fail("a call of the wrong type");
++			}
++			case spv::OpReturnValue:
++				return (type_of(1) != 0 && type_of(1) == m_list[m_functions[line.function].line].type) ||
++				       Fail("a return of the wrong type");
++			case spv::OpReturn:
++				return Is(m_list[m_functions[line.function].line].type, spv::OpTypeVoid) || Fail("a return without a value");
++			default: return true;
++		}
++	}
++
++	bool IsType(uint32_t id) const {
++		const auto* def = Def(id);
++		return (def != nullptr && def->type == 0 &&
++		        ((def->opcode >= spv::OpTypeVoid && def->opcode <= spv::OpTypeForwardPointer) ||
++		         def->opcode == spv::OpTypeAccelerationStructureKHR || def->opcode == spv::OpTypeRayQueryKHR ||
++		         def->opcode == spv::OpTypeCooperativeMatrixKHR)) ||
++		       Fail("no type");
++	}
++
++	bool Composite(const Line& line) {
++		const auto* type = Def(line.type);
++		if (type == nullptr) return Fail("no type");
++		const uint32_t given = line.words - 3;
++		if (type->opcode == spv::OpTypeCooperativeMatrixKHR) return true;
++		if (type->opcode == spv::OpTypeVector && line.opcode == spv::OpCompositeConstruct) {
++			const auto out   = ShapeOf(line.type);
++			uint32_t   count = 0;
++			for (uint32_t at = 3; at < line.words; at++) { // scalars and shorter vectors
++				const auto part = ShapeOf(TypeOf(Word(line, at)));
++				if (part.kind != out.kind || part.bits != out.bits) return Fail("a part of the wrong type");
++				count += part.count;
++			}
++			return count == out.count || Fail("a wrong number of parts");
++		}
++		std::optional<uint32_t> wanted;
++		if (type->opcode == spv::OpTypeStruct) wanted = type->words - 2;
++		if (type->opcode == spv::OpTypeVector || type->opcode == spv::OpTypeMatrix) wanted = Word(*type, 3);
++		if (type->opcode == spv::OpTypeArray) wanted = Constant(Word(*type, 3)).value_or(given);
++		if (!wanted || *wanted != given) return Fail("a wrong number of parts");
++		for (uint32_t i = 0; i < given; i++) {
++			if (Member(line.type, i) != TypeOf(Word(line, 3 + i))) return Fail("a part of the wrong type");
++		}
++		return true;
++	}
++
++	bool Chain(const Line& line) {
++		const auto* base   = Pointer(TypeOf(Word(line, 3)));
++		const auto* result = Pointer(line.type);
++		if (base == nullptr || result == nullptr || Word(*base, 2) != Word(*result, 2)) return Fail("a bad base pointer");
++		uint32_t type = Word(*base, 3);
++		for (uint32_t at = line.opcode == spv::OpPtrAccessChain ? 5 : 4; at < line.words; at++) {
++			const auto index = Word(line, at);
++			if (ShapeOf(TypeOf(index)).kind != spv::OpTypeInt || ShapeOf(TypeOf(index)).count != 1) {
++				return Fail("an index that is no number");
++			}
++			type = Member(type, Constant(index));
++			if (type == 0) return Fail("no such member");
++		}
++		return type == Word(*result, 3) || Fail("a pointer to the wrong type");
++	}
++
++	// Every operand has the result's shape. `exact`: the same type, also in its sign.
++	bool Same(const Line& line, uint32_t kind, bool exact) {
++		const auto out = ShapeOf(line.type);
++		if (out.kind != kind && !(kind == spv::OpTypeFloat && Is(line.type, spv::OpTypeMatrix)) &&
++		    !Is(line.type, spv::OpTypeCooperativeMatrixKHR)) {
++			return Fail("a result of the wrong type");
++		}
++		for (uint32_t at = 3; at < line.words; at++) {
++			const auto type = TypeOf(Word(line, at));
++			if (type != line.type && (exact || out.kind == 0 || ShapeOf(type) != out)) return Fail("an operand of the wrong type");
++		}
++		return true;
++	}
++
++	bool Compare(const Line& line, uint32_t kind) {
++		const auto a = ShapeOf(TypeOf(Word(line, 3))), b = ShapeOf(TypeOf(Word(line, 4))), out = ShapeOf(line.type);
++		return (a.kind == kind && a == b && out.kind == spv::OpTypeBool && out.count == a.count) ||
++		       Fail("a comparison of the wrong types");
++	}
++
++	bool Convert(const Line& line, uint32_t from, uint32_t to) {
++		const auto in = ShapeOf(TypeOf(Word(line, 3))), out = ShapeOf(line.type);
++		if (Is(line.type, spv::OpTypeCooperativeMatrixKHR)) return true;
++		return (in.kind == from && out.kind == to && in.count == out.count && (from != to || in.bits != out.bits)) ||
++		       Fail("a conversion of the wrong type");
++	}
++
++	bool Phi(const Line& line) {
++		const auto& function = m_functions[line.function];
++		const auto& block    = function.blocks[line.block];
++		for (uint32_t at = block.first + 1; at < m_now; at++) {
++			const auto op = m_list[at].opcode;
++			if (op != spv::OpPhi && op != spv::OpLine && op != spv::OpNoLine) return Fail("a phi after other instructions");
++		}
++		std::vector<uint32_t> parents;
++		for (uint32_t at = 3; at + 1 < line.words; at += 2) {
++			const auto  value  = Word(line, at);
++			const auto* def    = Def(value);
++			const auto  parent = function.labels.find(Word(line, at + 1));
++			if (def == nullptr || def->type != line.type) return Fail("a phi of the wrong type");
++			if (parent == function.labels.end() ||
++			    std::find(parents.begin(), parents.end(), parent->second) != parents.end() ||
++			    std::find(block.before.begin(), block.before.end(), parent->second) == block.before.end()) {
++				return Fail("a phi from a block that does not lead here");
++			}
++			parents.push_back(parent->second);
++			if (!Reaches(*def, m_defined[value], line.function, parent->second,
++			             function.blocks[parent->second].last)) {
++				return Fail("a phi of a value that may not exist");
++			}
++		}
++		return parents.size() == block.before.size() || Fail("a phi without all blocks that lead here");
++	}
++
++	// An entry point lists the global variables its functions use: inputs and outputs, all since 1.4.
++	bool Interfaces() {
++		std::vector<std::vector<uint32_t>> variables(m_functions.size()), calls(m_functions.size());
++		for (const auto& line: m_list) {
++			if (line.block == None) continue;
++			for (uint32_t i = 0; i < line.operand_count; i++) {
++				const auto& operand = m_operands[line.operands + i];
++				if (operand.kind != Operand::Kind::Id) continue;
++				const auto  id  = Word(line, operand.offset);
++				const auto* def = Def(id);
++				if (def->opcode == spv::OpFunction) calls[line.function].push_back(def->function);
++				if (def->opcode != spv::OpVariable || def->function != None) continue;
++				const auto storage = Word(*def, 3);
++				if (m_module[1] >= 0x00010400u || storage == spv::StorageClassInput || storage == spv::StorageClassOutput) {
++					variables[line.function].push_back(id);
++				}
++			}
++		}
++		bool found = false;
++		for (m_now = 0; m_now < m_list.size(); m_now++) {
++			const auto& line = m_list[m_now];
++			if (line.opcode != spv::OpEntryPoint) continue;
++			found                = true;
++			const auto* function = Def(Word(line, 2));
++			if (function == nullptr || function->opcode != spv::OpFunction) return Fail("an entry point that is no function");
++			std::vector<uint32_t> listed;
++			for (uint32_t i = 2; i < line.operand_count; i++) {
++				const auto& operand = m_operands[line.operands + i];
++				if (operand.kind != Operand::Kind::Id) continue;
++				listed.push_back(Word(line, operand.offset));
++				if (!Is(listed.back(), spv::OpVariable)) return Fail("an interface of something else than variables");
++			}
++			std::sort(listed.begin(), listed.end());
++			if (m_module[1] >= 0x00010400u && std::adjacent_find(listed.begin(), listed.end()) != listed.end()) {
++				return Fail("a variable listed twice");
++			}
++			std::vector<uint32_t> todo {function->function};
++			std::vector<uint8_t>  seen(m_functions.size(), 0);
++			while (!todo.empty()) {
++				const auto at = todo.back();
++				todo.pop_back();
++				if (std::exchange(seen[at], uint8_t {1}) != 0) continue;
++				for (const auto variable: variables[at]) {
++					if (!std::binary_search(listed.begin(), listed.end(), variable)) {
++						return Fail("a variable the entry point does not list");
++					}
++				}
++				todo.insert(todo.end(), calls[at].begin(), calls[at].end());
++			}
++		}
++		return found || Fail("no entry point");
++	}
++
++	std::span<const uint32_t> m_module;
++	std::string*              m_error = nullptr;
++	uint32_t                  m_now   = 0;
++	std::vector<Line>         m_list;
++	std::vector<Operand>      m_operands;
++	std::vector<uint32_t>     m_defined; // id -> its line
++	std::vector<Function>     m_functions;
++};
++
++} // namespace
++
++bool Read(std::span<const uint32_t> module, const std::function<bool(const Instruction&)>& visit, std::string* error) {
++	return Reader(module, error).Run(visit);
++}
++
++bool Check(std::span<const uint32_t> module, std::string* error) {
++	return Checker(module, error).Run();
++}
++
++} // namespace Libs::Graphics::SpirvModule
+diff --git a/src/graphics/host_gpu/spirvModule.h b/src/graphics/host_gpu/spirvModule.h
+new file mode 100644
+index 00000000..10a00efb
+--- /dev/null
++++ b/src/graphics/host_gpu/spirvModule.h
+@@ -0,0 +1,46 @@
++#ifndef EMULATOR_SRC_GRAPHICS_HOST_GPU_SPIRVMODULE_H_
++#define EMULATOR_SRC_GRAPHICS_HOST_GPU_SPIRVMODULE_H_
++
++#include <cstdint>
++#include <functional>
++#include <span>
++#include <string>
++
++// Reads and checks SPIR-V modules, from the SPIR-V specification and Khronos' machine-readable grammar.
++//
++// The emulator rewrites modules it made itself (spirvLocalArrays.h, pixelRateVariant.h,
++// aaMaskCoverage.cpp, spirvCacheSalt.h). For that it must tell ids from literals, and it uses a
++// rewritten module only when it is still sound. This is all of SPIRV-Tools the emulator needed; that
++// library's licence (Apache-2.0) does not combine with this program's (GPL-2.0-only) in a finished
++// program. The tests still compare both (tests/SpirvModuleTests.cpp).
++namespace Libs::Graphics::SpirvModule {
++
++struct Operand {
++	enum class Kind : uint8_t { Type, Result, Id, Literal };
++	uint16_t offset = 0; // of its first word in the instruction
++	uint16_t words  = 1; // more than one: strings and wide numbers
++	Kind     kind   = Kind::Literal;
++};
++
++struct Instruction {
++	uint32_t                  opcode = 0;
++	uint32_t                  type   = 0; // result type id, or 0
++	uint32_t                  result = 0; // result id, or 0
++	std::span<const uint32_t> words;      // the first one included
++	std::span<const Operand>  operands;   // type and result included
++};
++
++// Calls `visit` for each instruction, in order; false from it ends the reading. False when the words
++// are not well-formed SPIR-V (`error` then says where and why) or `visit` returned false.
++bool Read(std::span<const uint32_t> module, const std::function<bool(const Instruction&)>& visit,
++          std::string* error = nullptr);
++
++// Whether a rewrite left the module sound: the order of its sections, functions and blocks, every id
++// defined once and before its uses (in a block that dominates them), the types of memory accesses,
++// arithmetic, calls and phis, and the entry points' interfaces. Not a full validator: capabilities,
++// decorations, structured control flow and the Vulkan environment's own rules are not looked at.
++bool Check(std::span<const uint32_t> module, std::string* error = nullptr);
++
++} // namespace Libs::Graphics::SpirvModule
++
++#endif /* EMULATOR_SRC_GRAPHICS_HOST_GPU_SPIRVMODULE_H_ */
+diff --git a/src/graphics/host_gpu/vulkanCommon.cpp b/src/graphics/host_gpu/vulkanCommon.cpp
+index c557c32d..2a2146c3 100644
+--- a/src/graphics/host_gpu/vulkanCommon.cpp
++++ b/src/graphics/host_gpu/vulkanCommon.cpp
+@@ -1,5 +1,6 @@
+ #include "graphics/host_gpu/vulkanCommon.h"
+ #include "graphics/host_gpu/spirvCacheSalt.h"
++#include "graphics/host_gpu/spirvModule.h"
+ 
+ #include "common/assert.h"
+ #include "common/logging/log.h"
+@@ -11,7 +12,6 @@
+ #include "graphics/host_gpu/vramStats.h"
+ #include "graphics/shader/recompiler/backend/spirv/SpirvEmitter.h"
+ 
+-#include <spirv-tools/libspirv.hpp>
+ 
+ #include <xxhash.h>
+ 
+@@ -167,7 +167,7 @@ namespace {
+ // reserves local memory for the largest per-thread footprint of any pipeline times every thread the
+ // GPU keeps resident and never returns it; the recompiler's 8192-dword LDS emulation in vertex and
+ // pixel shaders made that 3.9 GiB on an RTX 3090 (Astro Bot's galaxy map), where the pixel shaders
+-// only reach 96 dwords. A rewritten module that fails spirv-val is not used (logged once).
++// only reach 96 dwords. A rewritten module that fails the check (spirvModule.h) is not used (logged once).
+ // =zero also zero-fills the shrunk arrays at function entry (OpConstantNull initializer), =poison
+ // fills them with float NaNs (diagnostic: makes reads of elements no path wrote visible).
+ // Default on: two RX 6900 XT players whose launcher did not apply u59-preset.json (no shrink line
+@@ -249,9 +249,9 @@ void AddSpvTimes(const CompileSpvTimes& d) {
+ 	g_spv_times.create_ns.fetch_add(d.create_ns, std::memory_order_relaxed);
+ }
+ 
+-// Shrunk modules known to pass spirv-val (UseShrinkVerdictFile). A verdict is a pure function of
+-// the module's words and the validator (its build and SPV_ENV_VULKAN_1_3 with default options), so
+-// equal words need no second run. Keys are XXH3-128 of the words.
++// Shrunk modules known to pass the check (UseShrinkVerdictFile). A verdict is a pure function of
++// the module's words and SpirvModule::Check, so equal
++// words need no second run. Keys are XXH3-128 of the words.
+ class ShrinkVerdicts {
+ public:
+ 	static ShrinkVerdicts& Instance() {
+@@ -278,7 +278,7 @@ public:
+ 				m_known.insert(key);
+ 			}
+ 		}
+-		// Rewritten whole: a torn record at the end (a killed run) or another validator's file is
++		// Rewritten whole: a torn record at the end (a killed run) or another check's file is
+ 		// dropped, and later appends stay aligned.
+ 		m_file = std::fopen(path.c_str(), "wb");
+ 		if (m_file == nullptr) return m_known.size();
+@@ -318,12 +318,13 @@ private:
+ 		const auto hash = XXH3_128bits(words.data(), words.size_bytes());
+ 		return {.low = hash.low64, .high = hash.high64};
+ 	}
+-	// Magic, then the XXH3-64 of the validator's identity (32 bytes in all).
++	// Magic, then the XXH3-64 of the check's identity (32 bytes in all).
+ 	static std::array<uint8_t, 32> Header() {
+ 		std::array<uint8_t, 32> header {};
+ 		constexpr char          magic[16] = "KYTY SHRINKVAL1";
+ 		std::memcpy(header.data(), magic, sizeof(magic));
+-		const std::string identity = std::string(spvSoftwareVersionDetailsString()) + "; vulkan1.3 default options";
++		// Change the number when SpirvModule::Check() gets stricter.
++		const std::string identity = "SpirvModule::Check 1";
+ 		const uint64_t    hash     = XXH3_64bits(identity.data(), identity.size());
+ 		std::memcpy(header.data() + 16, &hash, sizeof(hash));
+ 		return header;
+@@ -359,21 +360,8 @@ std::vector<uint32_t> ShrinkFunctionArrays(std::span<const uint32_t> code, uint6
+ 	if (valid) {
+ 		times.validate_skipped = 1;
+ 	} else {
+-		const auto           validate_from = stats ? ClockNs() : 0;
+-		spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
+-		tools.SetMessageConsumer([&messages](spv_message_level_t, const char*, const spv_position_t&,
+-		                                     const char* message) {
+-			if (messages.size() < 512) {
+-				messages += message;
+-				messages += "; ";
+-			}
+-		});
+-		// Uniform blocks of dword arrays (KYTY_UNIFORM_BUFFERS, KYTY_SRT_UNIFORM) need the standard
+-		// layout rules the device enables for them (as the pipeline cache validates).
+-		spvtools::ValidatorOptions options;
+-		options.SetUniformBufferStandardLayout(
+-		    Libs::Graphics::ShaderRecompiler::Spirv::GetHostBufferRobustness().uniform_dword_loads_return_zero);
+-		valid = tools.Validate(shrunk.data(), shrunk.size(), options);
++		const auto validate_from = stats ? ClockNs() : 0;
++		valid                    = SpirvModule::Check(shrunk, &messages);
+ 		if (stats) {
+ 			times.validated   = 1;
+ 			times.validate_ns = ClockNs() - validate_from;
+diff --git a/src/graphics/presentation/openxrHeadset.cpp b/src/graphics/presentation/openxrHeadset.cpp
+index bbfb9446..816f73ff 100644
+--- a/src/graphics/presentation/openxrHeadset.cpp
++++ b/src/graphics/presentation/openxrHeadset.cpp
+@@ -1,5 +1,30 @@
+ #include "graphics/presentation/openxrHeadset.h"
+ 
++#include "graphics/presentation/vrInput.h"
++
++#ifndef KYTY_OPENXR // built without OpenXR (the CMake option): the virtual headset only
++
++namespace Libs::Vr {
++
++void OpenXrInit() {}
++void OpenXrAppendExtensions(std::vector<const char*>&, const std::vector<vk::ExtensionProperties>&, bool) {}
++bool OpenXrPhysicalDevice(vk::Instance, vk::PhysicalDevice&) {
++	return false;
++}
++void OpenXrStartSession(Graphics::GraphicContext&) {}
++void OpenXrShutdown() {}
++void OpenXrQueueEyeSource(Graphics::CommandBuffer&, const Graphics::VulkanImage&) {}
++VrPose OpenXrGetHeadPose() {
++	return {};
++}
++VrControllerInput OpenXrGetController(int) {
++	return {};
++}
++
++} // namespace Libs::Vr
++
++#else
++
+ #include "common/emulatorConfig.h"
+ #include "common/logging/log.h"
+ #include "common/stringUtils.h"
+@@ -7,7 +32,6 @@
+ #include "graphics/host_gpu/graphicContext.h"
+ #include "graphics/host_gpu/renderer/render.h"
+ #include "graphics/host_gpu/renderer/renderContext.h"
+-#include "graphics/presentation/vrInput.h"
+ #include "libs/hmd2.h"
+ 
+ #define XR_USE_GRAPHICS_API_VULKAN
+@@ -760,3 +784,5 @@ void OpenXrQueueEyeSource(CommandBuffer& command, const VulkanImage& source) {
+ }
+ 
+ } // namespace Libs::Vr
++
++#endif // KYTY_OPENXR
+diff --git a/tests/SpirvModuleTests.cpp b/tests/SpirvModuleTests.cpp
+new file mode 100644
+index 00000000..c9624a0a
+--- /dev/null
++++ b/tests/SpirvModuleTests.cpp
+@@ -0,0 +1,299 @@
++// graphics/host_gpu/spirvModule.h against SPIRV-Tools (which only the tests link).
++//   spirv_module_tests                 small modules, sound and broken ones
++//   spirv_module_tests <file.spv>...   these modules, and copies of them with one thing broken each
++#include "graphics/host_gpu/spirvModule.h"
++
++#include <cstdio>
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <iterator>
++#include <map>
++#include <random>
++#include <spirv-tools/libspirv.hpp>
++#include <spirv/unified1/spirv.hpp>
++#include <string>
++#include <vector>
++
++namespace {
++
++namespace Module = Libs::Graphics::SpirvModule;
++using Words      = std::vector<uint32_t>;
++
++struct Seen {
++	std::vector<uint32_t> words; // per operand: instruction, offset, words, kind
++	bool                  operator==(const Seen&) const = default;
++};
++
++bool ReadTheirs(const Words& code, Seen& seen) {
++	struct State {
++		Seen&    seen;
++		uint32_t number = 0;
++	} state {seen};
++	const auto context = spvContextCreate(SPV_ENV_UNIVERSAL_1_6);
++	const auto parse   = [](void* data, const spv_parsed_instruction_t* in) -> spv_result_t {
++        auto& to = *static_cast<State*>(data);
++        for (uint16_t i = 0; i < in->num_operands; i++) {
++            uint32_t kind = 3;
++            switch (in->operands[i].type) {
++                case SPV_OPERAND_TYPE_TYPE_ID: kind = 0; break;
++                case SPV_OPERAND_TYPE_RESULT_ID: kind = 1; break;
++                case SPV_OPERAND_TYPE_ID:
++                case SPV_OPERAND_TYPE_MEMORY_SEMANTICS_ID:
++                case SPV_OPERAND_TYPE_SCOPE_ID: kind = 2; break;
++                default: break;
++            }
++            to.seen.words.insert(to.seen.words.end(), {to.number, in->operands[i].offset, in->operands[i].num_words, kind});
++        }
++        to.number++;
++        return SPV_SUCCESS;
++	};
++	const auto result = spvBinaryParse(context, &state, code.data(), code.size(), nullptr, parse, nullptr);
++	spvContextDestroy(context);
++	return result == SPV_SUCCESS;
++}
++
++bool ReadOurs(const Words& code, Seen& seen, std::string& error) {
++	uint32_t number = 0;
++	return Module::Read(
++	    code,
++	    [&](const Module::Instruction& in) {
++		    for (const auto& operand: in.operands) {
++			    seen.words.insert(seen.words.end(),
++			                      {number, operand.offset, operand.words, static_cast<uint32_t>(operand.kind)});
++		    }
++		    number++;
++		    return true;
++	    },
++	    &error);
++}
++
++bool Valid(const Words& code, std::string* why = nullptr) {
++	spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
++	tools.SetMessageConsumer([&](spv_message_level_t, const char*, const spv_position_t&, const char* text) {
++		if (why != nullptr) *why = text;
++	});
++	spvtools::ValidatorOptions options;
++	options.SetUniformBufferStandardLayout(true);
++	options.SetAllowOffsetTextureOperand(true);
++	return tools.Validate(code.data(), code.size(), options);
++}
++
++const char* const Shader = R"(
++OpCapability Shader
++OpCapability Int64
++%glsl = OpExtInstImport "GLSL.std.450"
++OpMemoryModel Logical GLSL450
++OpEntryPoint GLCompute %main "main" %input
++OpExecutionMode %main LocalSize 1 1 1
++OpName %array "a name"
++OpDecorate %input BuiltIn LocalInvocationIndex
++%void = OpTypeVoid
++%bool = OpTypeBool
++%uint = OpTypeInt 32 0
++%long = OpTypeInt 64 0
++%float = OpTypeFloat 32
++%void_fn = OpTypeFunction %void
++%uint_fn = OpTypeFunction %uint %uint
++%zero = OpConstant %uint 0
++%one = OpConstant %uint 1
++%eight = OpConstant %uint 8
++%wide = OpConstant %long 81985529216486895
++%half = OpConstant %float 0.5
++%array_t = OpTypeArray %uint %eight
++%array_p = OpTypePointer Function %array_t
++%uint_p = OpTypePointer Function %uint
++%input_p = OpTypePointer Input %uint
++%input = OpVariable %input_p Input
++%twice = OpFunction %uint None %uint_fn
++%x = OpFunctionParameter %uint
++%twice_entry = OpLabel
++%doubled = OpIAdd %uint %x %x
++OpReturnValue %doubled
++OpFunctionEnd
++%main = OpFunction %void None %void_fn
++%entry = OpLabel
++%array = OpVariable %array_p Function
++%index = OpLoad %uint %input
++%small = OpULessThan %bool %index %eight
++OpSelectionMerge %after None
++OpBranchConditional %small %inside %after
++%inside = OpLabel
++%at = OpAccessChain %uint_p %array %one
++OpStore %at %index
++%old = OpLoad %uint %at
++OpBranch %after
++%after = OpLabel
++%value = OpPhi %uint %zero %entry %old %inside
++%four = OpFunctionCall %uint %twice %value
++%real = OpConvertUToF %float %four
++%root = OpExtInst %float %glsl FMax %real %half
++OpSelectionMerge %end None
++OpSwitch %four %end 1 %case
++%case = OpLabel
++OpBranch %end
++%end = OpLabel
++OpReturn
++OpFunctionEnd
++)";
++
++struct Broken {
++	const char* from;
++	const char* to;
++	bool        stricter = false; // SPIRV-Tools lets it pass
++};
++constexpr Broken Edits[] = {
++    {"OpStore %at %index", "OpStore %at %small"},                       // the wrong type
++    {"%at = OpAccessChain %uint_p %array %one", "%at = OpAccessChain %uint_p %array %eight", true}, // past the end
++    {"%uint_p %array %one", "%array_p %array %one"},                    // a pointer to the wrong type
++    {"%old %inside", "%old %entry"},                                    // from the wrong block
++    {"%zero %entry %old %inside", "%zero %entry"},                      // one block is missing
++    {"OpIAdd %uint %x %x", "OpIAdd %uint %x %half"},
++    {"%twice %value", "%twice %half"},
++    {"%four = OpFunctionCall %uint %twice %value", "%four = OpFunctionCall %uint %twice %old"}, // may not exist
++    {"\"main\" %input", "\"main\""},                                    // a variable that is not listed
++    {"OpBranch %end\n", ""},                                            // a block without an end
++    {"%index = OpLoad %uint %input", "%index = OpLoad %float %input"},
++    {"%array = OpVariable %array_p Function\n%index = OpLoad %uint %input",
++     "%index = OpLoad %uint %input\n%array = OpVariable %array_p Private"},
++    {"%zero = OpConstant %uint 0\n%one = OpConstant %uint 1\n%eight = OpConstant %uint 8",
++     "%array_t = OpTypeArray %uint %eight\n%zero = OpConstant %uint 0\n%one = OpConstant %uint 1\n%eight = OpConstant %uint 8"},
++};
++
++int Small() {
++	spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
++	Words                code;
++	std::string          error;
++	if (!tools.Assemble(Shader, &code) || !Valid(code, &error)) {
++		std::printf("the test's own module is wrong: %s\n", error.c_str());
++		return 1;
++	}
++	Seen theirs, ours;
++	if (!ReadTheirs(code, theirs) || !ReadOurs(code, ours, error) || theirs != ours || !Module::Check(code, &error)) {
++		std::printf("a sound module is not accepted: %s\n", error.c_str());
++		return 1;
++	}
++	for (const auto& edit: Edits) {
++		std::string text = Shader;
++		const auto  at   = text.find(edit.from);
++		if (at == std::string::npos) return 1;
++		text.replace(at, std::strlen(edit.from), edit.to);
++		if (std::strstr(edit.to, "%array_t = ") != nullptr) {
++			text.erase(text.rfind("%array_t = OpTypeArray"), std::strlen("%array_t = OpTypeArray %uint %eight\n"));
++		}
++		Words broken;
++		if (!tools.Assemble(text, &broken) || Valid(broken) != edit.stricter) {
++			std::printf("the test's own edit is no error: %s\n", edit.to);
++			return 1;
++		}
++		if (Module::Check(broken, &error)) {
++			std::printf("not noticed: %s\n", edit.to);
++			return 1;
++		}
++	}
++	// Cut anywhere, it must be refused without reading past the end.
++	for (size_t size = 0; size < code.size(); size++) {
++		if (Module::Check({code.data(), size})) {
++			std::printf("a module cut at word %zu was accepted\n", size);
++			return 1;
++		}
++	}
++	std::printf("SPIR-V module: %zu operands read as SPIRV-Tools does, %zu broken modules and every cut noticed\n",
++	            ours.words.size() / 4, std::size(Edits));
++	return 0;
++}
++
++} // namespace
++
++int main(int argc, char** argv) {
++	if (argc < 2) return Small();
++	std::mt19937                                    random(1);
++	std::map<std::string, std::pair<size_t, size_t>> kinds; // of damage: noticed, all
++	std::map<std::string, size_t>                   missed;
++	size_t modules = 0, sound = 0, wrong_reads = 0, refused = 0, too_strict = 0;
++	for (int i = 1; i < argc; i++) {
++		std::ifstream file(argv[i], std::ios::binary);
++		std::string   bytes((std::istreambuf_iterator<char>(file)), {});
++		Words         code(bytes.size() / 4);
++		std::memcpy(code.data(), bytes.data(), code.size() * 4);
++		Seen        theirs, ours;
++		std::string error, reason;
++		const bool  read = ReadTheirs(code, theirs);
++		modules++;
++		if (read != ReadOurs(code, ours, error) || (read && theirs != ours)) {
++			wrong_reads++;
++			std::printf("%s: read differently: %s\n", argv[i], error.c_str());
++		}
++		if (!Valid(code, &reason)) continue;
++		sound++;
++		if (!Module::Check(code, &error)) {
++			refused++;
++			std::printf("%s: sound, but refused: %s\n", argv[i], error.c_str());
++			continue;
++		}
++		std::vector<uint32_t>                       starts; // of the instructions
++		std::vector<std::pair<uint32_t, uint32_t>> ids;    // instruction start, offset
++		(void)Module::Read(code, [&](const Module::Instruction& in) {
++			const auto start = static_cast<uint32_t>(in.words.data() - code.data());
++			starts.push_back(start);
++			for (const auto& operand: in.operands) {
++				if (operand.kind != Module::Operand::Kind::Literal) ids.emplace_back(start, operand.offset);
++			}
++			return true;
++		});
++		for (int change = 0; change < 60; change++) {
++			Words       copy = code;
++			const char* name = "";
++			const auto  pick = starts[random() % starts.size()];
++			const auto  next = pick + (code[pick] >> 16u);
++			switch (change % 5) {
++				case 0: {
++					name               = "another id";
++					const auto [at, o] = ids[random() % ids.size()];
++					copy[at + o]       = 1 + random() % (code[3] - 1);
++					break;
++				}
++				case 1: {
++					name               = "a neighbour's id";
++					const auto [at, o] = ids[random() % ids.size()];
++					copy[at + o]       = std::max(1u, code[at + o] + (random() % 2 ? 1u : ~0u));
++					break;
++				}
++				case 2:
++					name = "an instruction gone";
++					copy.erase(copy.begin() + pick, copy.begin() + next);
++					break;
++				case 3:
++					if (next >= code.size()) continue;
++					name = "two instructions swapped";
++					std::rotate(copy.begin() + pick, copy.begin() + next, copy.begin() + next + (code[next] >> 16u));
++					break;
++				default:
++					name                                       = "any word";
++					copy[5 + random() % (copy.size() - 5)] = random() % 2 ? random() : random() % 64;
++			}
++			if (copy == code) continue;
++			const bool valid = Valid(copy, &reason);
++			const bool okay  = Module::Check(copy, &error);
++			if (valid) {
++				if (!okay) {
++					too_strict++;
++					std::printf("%s (%s): sound, but refused: %s\n", argv[i], name, error.c_str());
++				}
++				continue;
++			}
++			auto& [noticed, all] = kinds[name];
++			all++;
++			if (!okay) noticed++;
++			else missed[reason.substr(0, 90)]++;
++		}
++	}
++	std::printf("%zu modules, %zu sound; read differently %zu, sound but refused %zu (and %zu changed copies)\n",
++	            modules, sound, wrong_reads, refused, too_strict);
++	for (const auto& [name, count]: kinds) std::printf("  %-26s %zu of %zu noticed\n", name.c_str(), count.first, count.second);
++	if (std::getenv("SHOW_MISSED") != nullptr) {
++		for (const auto& [why, count]: missed) std::printf("  missed %zu: %s\n", count, why.c_str());
++	}
++	return wrong_reads + refused == 0 ? 0 : 1;
++}
+diff --git a/tools/gen_spirv_grammar.py b/tools/gen_spirv_grammar.py
+new file mode 100644
+index 00000000..c7e55194
+--- /dev/null
++++ b/tools/gen_spirv_grammar.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++"""Writes src/graphics/host_gpu/spirvGrammar.inc from Khronos' machine-readable SPIR-V grammar.
++
++    python3 tools/gen_spirv_grammar.py 3rdparty/SPIRV-Headers/include/spirv/unified1 \\
++        src/graphics/host_gpu/spirvGrammar.inc
++
++Operands are one letter each: T result type, R result, i id, n number, s string, c number as wide as its
++type, o the opcode of OpSpecConstantOp, e the number of an extended instruction, w (number as wide as the
++selector, id) pair, x (id, number) pair, y (id, id) pair; any other capital letter or digit is a kind in Enums.
++'?' and '*' after a letter: it may be missing, it repeats. Instructions and values that only OpenCL or one
++vendor's extensions use, which the recompiler never emits, are left out.
++"""
++import json
++import re
++import sys
++from pathlib import Path
++
++LETTERS = {"IdResultType": "T", "IdResult": "R", "IdRef": "i", "IdScope": "i", "IdMemorySemantics": "i",
++           "LiteralInteger": "n", "LiteralFloat": "n", "LiteralString": "s", "LiteralContextDependentNumber": "c",
++           "LiteralSpecConstantOpInteger": "o", "LiteralExtInstInteger": "e", "PairLiteralIntegerIdRef": "w",
++           "PairIdRefLiteralInteger": "x", "PairIdRefIdRef": "y"}
++SKIPPED = re.compile(r"INTEL|ALTERA|ARM|QCOM|Kernel|DeviceEnqueue|Pipes|Graph|^Addresses$|Subgroup(Buffer|Image)")
++ENUM_LETTERS = "ABCDEFGHIJKLMNOPQSUVWXYZ0123456789"  # Without R and T
++
++
++def skipped(entry):
++    needs = entry.get("capabilities", [])
++    return bool(needs) and all(SKIPPED.search(name) for name in needs)
++
++
++def main(headers, output):
++    grammar = json.loads((Path(headers) / "spirv.core.grammar.json").read_text(encoding="utf-8"))
++    glsl = json.loads((Path(headers) / "extinst.glsl.std.450.grammar.json").read_text(encoding="utf-8"))
++    kinds = {kind["kind"]: kind for kind in grammar["operand_kinds"]}
++    enums = []
++
++    def letter(kind):
++        if kind in LETTERS:
++            return LETTERS[kind]
++        if kind not in enums:
++            enums.append(kind)
++        return ENUM_LETTERS[enums.index(kind)]
++
++    def operands(entries):
++        return "".join(letter(entry["kind"]) + entry.get("quantifier", "") for entry in entries)
++
++    ops = {}
++    for op in grammar["instructions"]:
++        if not skipped(op):
++            ops[op["opcode"]] = operands(op.get("operands", []))
++    rows, index = [], 0
++    while index < len(enums):  # An operand of a value can bring a further kind.
++        kind = kinds[enums[index]]
++        bits = kind["category"] == "BitEnum"
++        values = {}
++        for value in kind["enumerants"]:
++            if not skipped(value):
++                values[int(str(value["value"]), 0)] = operands(value.get("parameters", []))
++        ranges = []
++        if bits:
++            known = 0
++            for value in values:
++                known |= value
++            ranges = [(known, known, "")] + [(value, value, text) for value, text in sorted(values.items()) if text]
++        else:
++            for value, text in sorted(values.items()):
++                if ranges and ranges[-1][2] == text and ranges[-1][1] == value - 1:
++                    ranges[-1] = (ranges[-1][0], value, text)
++                else:
++                    ranges.append((value, value, text))
++        rows += [(ENUM_LETTERS[index], kind["kind"], bits, entry) for entry in ranges]
++        index += 1
++    lines = ["// Written by tools/gen_spirv_grammar.py from Khronos' SPIRV-Headers (MIT-style licence, see",
++             "// 3rdparty/SPIRV-Headers/LICENSE). Do not edit.", "",
++             "constexpr OpRow Ops[] = {"]
++    line = "   "
++    for code, text in sorted(ops.items()):
++        part = f' {{{code}, "{text}"}},'
++        if len(line) + len(part) > 116:
++            lines.append(line)
++            line = "   "
++        line += part
++    lines += [line, "};", "", "// letter, first, last (a bit set: all known bits in both, then one row per bit that has operands)",
++              "constexpr EnumRow Enums[] = {"]
++    last = None
++    for name, kind, bits, (first, end, text) in rows:
++        if kind != last:
++            lines.append(f"    // {kind}{', a bit set' if bits else ''}")
++            last = kind
++        lines.append(f"    {{'{name}', {str(bits).lower()}, {first}u, {end}u, \"{text}\"}},")
++    counts = {op["opcode"]: len(op.get("operands", [])) for op in glsl["instructions"]}
++    lines += ["};", "", "// Operands of each GLSL.std.450 instruction; 0: no such instruction.",
++              "constexpr uint8_t GlslOperands[] = {", "    "
++              + ", ".join(str(counts.get(number, 0)) for number in range(max(counts) + 1)) + "};", ""]
++    Path(output).write_text("\n".join(lines), encoding="utf-8", newline="\n")
++
++
++if __name__ == "__main__":
++    main(*sys.argv[1:])

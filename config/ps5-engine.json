@@ -54,12 +54,19 @@
       "path": "research/ps5/reuse-pictures.patch",
       "sha256": "95eb4ca0e0a8d0093d8e51901760575748af085020328bcedb979d317f6355b8",
       "expected_tree": "cc83ad89f7724092dbf31df707dbdbab5d160156"
+    },
+    {
+      "purpose": "Read and check shaders with this project's own code instead of SPIRV-Tools, and allow a build without OpenXR, for their licences",
+      "path": "research/ps5/own-shader-check.patch",
+      "sha256": "afb716b42d4fccbeca6d6bf40100d55b470da6f83f804e2d7d84584e99b5f9ca",
+      "expected_tree": "689c615a4d500d61389fa12da3b2b30ef5fa3813"
     }
   ],
   "cmake_options": {
     "CMAKE_BUILD_TYPE": "Release",
     "KYTY_BUILD_LAUNCHER": "OFF",
     "KYTY_CP_DIAGNOSTICS": "OFF",
+    "KYTY_OPENXR": "OFF",
     "KYTY_MARCH": "x86-64-v3",
     "KYTY_EMULATOR_IPO": "ON",
     "FETCHCONTENT_UPDATES_DISCONNECTED": "ON"
