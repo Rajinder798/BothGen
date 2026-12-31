@@ -27,10 +27,11 @@ No other commercial game has been tested, so please do not read this as a compat
 
 **Known problems in Astro Bot**
 
-- One part of a level runs at about 15 FPS while the graphics card is half idle. The cause is not known yet.
+- One part of a level runs at about 15 FPS while the graphics card is half idle, and Sky Garden starts at about 17.
+  The causes are not known yet.
 - The game stops for a moment about once every one to three minutes, loading included.
 - Below 60 FPS loose things such as balls and crates move slower than the rest of the game. That is the price of a
-  fix for a crash in the game's physics. The level that crashed has since been played to its end once.
+  fix for a crash in the game's physics. The level that crashed has since run in three sessions without a crash.
 - After some minutes the laptop's heat slows the graphics card by about a quarter to a third.
 
 ## What the app does
@@ -84,7 +85,7 @@ programs. They are separate from the engines above; see [development](docs/devel
 
 ## What comes next
 
-1. A steady 30 FPS in Astro Bot: freeing old pictures that fill the video memory, and finding the cause of the 15 FPS part.
+1. A steady 30 FPS in Astro Bot: finding why one part of a level runs at 15 FPS and the start of Sky Garden at 17.
 2. A first experimental release of the source.
 3. A setup file with the app and the PS4 engine, when its sources and licence texts are complete.
 4. The PS5 engine in that setup. KytyPS5 is under GPL-2.0-only and includes a library under Apache-2.0, so its authors
